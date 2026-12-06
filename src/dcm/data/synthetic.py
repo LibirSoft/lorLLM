@@ -444,54 +444,80 @@ def _build_full_chunk_group(
     hop_name = chosen_names[-1]
 
     city_a, city_b = rng.sample(SHARED_CITIES, k=2)
+    role_a, role_b = rng.choices(SHARED_ROLES, k=2)
     pin_a, pin_b = _rand_pin(rng), _rand_pin(rng)
     code_a, code_b = _rand_code(rng), _rand_code(rng)
     old_code = _rand_code(rng)
     new_code = _rand_code(rng)
     while new_code == old_code:
         new_code = _rand_code(rng)
+    old_upd_city, new_upd_city = rng.sample(SHARED_CITIES, k=2)
+    update_field = rng.choice(["code", "city"])
     proj_hop = chosen_projects[0]
     master_key = _rand_code(rng)
 
+    if update_field == "code":
+        initial_upd_stmt = f"Initial log: {upd_name} was assigned access code {old_code}."
+        update_stmt = (
+            f"Update notice: {upd_name}'s access code was revoked and replaced with {new_code}."
+        )
+        upd_qa = (
+            f"What is {upd_name}'s current updated access code? Reply with only the exact code.",
+            new_code,
+            "fact_update",
+        )
+    else:
+        initial_upd_stmt = f"Initial log: {upd_name} was stationed in {old_upd_city}."
+        update_stmt = (
+            f"Transfer notice: {upd_name} relocated from {old_upd_city} to {new_upd_city}."
+        )
+        upd_qa = (
+            f"Which city is {upd_name} currently located in after the transfer? Reply with only the city name.",
+            new_upd_city,
+            "fact_update",
+        )
+
     sentences_early = [
-        f"Record: {kv_name_a} works in {city_a}, uses access code {code_a}, and has security PIN {pin_a}.",
-        f"Record: {kv_name_b} works in {city_b}, uses access code {code_b}, and has security PIN {pin_b}.",
-        f"Initial log: {upd_name} was assigned access code {old_code}.",
+        f"Record: {kv_name_a} works as {role_a} in {city_a}, uses access code {code_a}, and has security PIN {pin_a}.",
+        f"Record: {kv_name_b} works as {role_b} in {city_b}, uses access code {code_b}, and has security PIN {pin_b}.",
+        initial_upd_stmt,
         f"Assignment: {hop_name} leads Project {proj_hop}.",
         f"Vault entry: Project {proj_hop} uses master key {master_key}.",
     ] + _make_distractors(rng, distractor_count)
     rng.shuffle(sentences_early)
-    update_stmt = (
-        f"Update notice: {upd_name}'s access code was revoked and replaced with {new_code}."
-    )
     chunk_text = " ".join(sentences_early + [update_stmt])
 
+    def _kv_qa(name: str, city: str, code: str, pin: str, kind: str) -> tuple[str, str, str]:
+        if kind == "pin":
+            return (
+                f"What is {name}'s security PIN? Reply with only the exact value.",
+                pin,
+                "key_value",
+            )
+        if kind == "code":
+            return (
+                f"What is {name}'s access code? Reply with only the exact value.",
+                code,
+                "key_value",
+            )
+        return (
+            f"Which city does {name} work in? Reply with only the city name.",
+            city,
+            "key_value",
+        )
+
+    kv_kinds = rng.sample(["pin", "code", "city"], k=2)
+    extra_kind = next(k for k in ("pin", "code", "city") if k not in kv_kinds)
     candidate_qas: list[tuple[str, str, str]] = [
-        (
-            f"What is {kv_name_a}'s security PIN? Reply with only the exact value.",
-            pin_a,
-            "key_value",
-        ),
-        (
-            f"Which city does {kv_name_b} work in? Reply with only the city name.",
-            city_b,
-            "key_value",
-        ),
-        (
-            f"What is {upd_name}'s current updated access code? Reply with only the exact code.",
-            new_code,
-            "fact_update",
-        ),
+        _kv_qa(kv_name_a, city_a, code_a, pin_a, kv_kinds[0]),
+        _kv_qa(kv_name_b, city_b, code_b, pin_b, kv_kinds[1]),
+        upd_qa,
         (
             f"What is the master key for the project led by {hop_name}? Reply with only the exact key.",
             master_key,
             "multi_hop",
         ),
-        (
-            f"What is {kv_name_a}'s access code? Reply with only the exact value.",
-            code_a,
-            "key_value",
-        ),
+        _kv_qa(kv_name_a, city_a, code_a, pin_a, extra_kind),
     ]
     if questions_per_chunk <= len(candidate_qas):
         qas = candidate_qas[:questions_per_chunk]

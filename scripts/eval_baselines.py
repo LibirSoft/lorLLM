@@ -201,9 +201,10 @@ def main() -> None:
                     hits["swapped"]["all"] += 1
                     hits["swapped"][task] += 1
 
-            if len(sample_previews) < 6:
+            if len(sample_previews) < 8:
                 sample_previews.append(
                     {
+                        "task": task,
                         "gold": gold,
                         "teacher": decoded["teacher"].strip(),
                         "swapped": sw_pred_txt.strip(),
@@ -259,10 +260,10 @@ def main() -> None:
     else:
         print("\n**Error X-Ray:** 0 wrong DCM predictions!")
 
-    print("\n**Sample Predictions (first 6):**")
+    print("\n**Sample Predictions (first 8):**")
     for idx, row in enumerate(sample_previews, start=1):
         print(
-            f"  [{idx}] Gold: {row['gold']} | Teacher: {row['teacher']} | "
+            f"  [{idx}] ({row['task']}) Gold: {row['gold']} | Teacher: {row['teacher']} | "
             f"Swapped: {row['swapped']} | DCM: {row['dcm']}"
         )
 
