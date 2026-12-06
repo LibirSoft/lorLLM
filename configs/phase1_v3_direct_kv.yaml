@@ -26,6 +26,7 @@ writer:
   b_init_scale: 0.005
   pos_prior_init_scale: 8.0
   val_skip_init: 0.02
+  val_mixer_layers: 0
   key_scale_init: 2.0
   use_last_layer_hs: true
   gate_init_bias: 2.0

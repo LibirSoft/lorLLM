@@ -310,6 +310,7 @@ class DirectKVMemoryWriter(nn.Module):
         self.dynamic_mode = dynamic_mode
         self.writer_dim = writer_cfg.writer_dim
         self.max_memory_norm = writer_cfg.max_memory_norm
+        self.val_mixer_layers = writer_cfg.val_mixer_layers
 
         unique_suffixes = sorted({spec.suffix for spec in self.target_specs})
         self.suffix_to_id = {sfx: idx for idx, sfx in enumerate(unique_suffixes)}
@@ -335,6 +336,38 @@ class DirectKVMemoryWriter(nn.Module):
             torch.full((dynamic_rank,), math.log(max(1e-3, writer_cfg.pos_prior_init_scale)))
         )
 
+        if self.val_mixer_layers > 0:
+            self.slot_pos_emb = nn.Parameter(
+                torch.randn(1, 1, dynamic_rank, self.writer_dim) * 0.02
+            )
+            self.val_in_proj = nn.Linear(hidden_size * 2, self.writer_dim)
+            self.val_in_norm = nn.LayerNorm(self.writer_dim)
+            val_encoder_layer = nn.TransformerEncoderLayer(
+                d_model=self.writer_dim,
+                nhead=writer_cfg.num_heads,
+                dim_feedforward=self.writer_dim * 4,
+                dropout=writer_cfg.dropout,
+                activation="gelu",
+                batch_first=True,
+                norm_first=True,
+            )
+            self.val_mixer = nn.TransformerEncoder(
+                val_encoder_layer,
+                num_layers=self.val_mixer_layers,
+                enable_nested_tensor=False,
+            )
+            self.val_mixer_norm = nn.LayerNorm(self.writer_dim)
+            self.prop_q = nn.Linear(self.writer_dim, self.writer_dim)
+            self.prop_k = nn.Linear(self.writer_dim, self.writer_dim)
+        else:
+            self.slot_pos_emb = None
+            self.val_in_proj = None
+            self.val_in_norm = None
+            self.val_mixer = None
+            self.val_mixer_norm = None
+            self.prop_q = None
+            self.prop_k = None
+
         self._group_specs: list[tuple[str, int, int, list[int]]] = []
         grouped_indices: dict[tuple[str, int, int], list[int]] = defaultdict(list)
         for idx, spec in enumerate(self.target_specs):
@@ -345,6 +378,7 @@ class DirectKVMemoryWriter(nn.Module):
         self.key_log_scales = nn.ParameterDict()
         self.val_mlps = nn.ModuleDict()
         self.val_skip_scales = nn.ParameterDict()
+        self.val_prop_scales = nn.ParameterDict()
         self.b_gates = nn.ModuleDict()
         self.a_gates = nn.ModuleDict()
 
@@ -352,11 +386,21 @@ class DirectKVMemoryWriter(nn.Module):
             head_key = _sanitize_key(f"{sfx}__{in_feat}x{out_feat}")
             self._group_specs.append((head_key, in_feat, out_feat, indices))
 
-            val_in = nn.Linear(hidden_size * 2, self.writer_dim)
-            val_out = nn.Linear(self.writer_dim, out_feat)
-            nn.init.normal_(val_out.weight, std=writer_cfg.b_init_scale)
-            nn.init.zeros_(val_out.bias)
-            self.val_mlps[head_key] = nn.Sequential(val_in, nn.GELU(), val_out)
+            if self.val_mixer_layers > 0:
+                val_out = nn.Linear(self.writer_dim, out_feat)
+                nn.init.normal_(val_out.weight, std=writer_cfg.b_init_scale)
+                nn.init.zeros_(val_out.bias)
+                self.val_mlps[head_key] = val_out
+                if out_feat == hidden_size:
+                    self.val_prop_scales[head_key] = nn.Parameter(
+                        torch.full((1,), float(writer_cfg.val_prop_init))
+                    )
+            else:
+                val_in = nn.Linear(hidden_size * 2, self.writer_dim)
+                val_out = nn.Linear(self.writer_dim, out_feat)
+                nn.init.normal_(val_out.weight, std=writer_cfg.b_init_scale)
+                nn.init.zeros_(val_out.bias)
+                self.val_mlps[head_key] = nn.Sequential(val_in, nn.GELU(), val_out)
 
             if out_feat == hidden_size:
                 self.val_skip_scales[head_key] = nn.Parameter(
@@ -480,6 +524,37 @@ class DirectKVMemoryWriter(nn.Module):
         k_pool = torch.einsum("bnrt,bntd->bnrd", alpha, h_in_norm)
         v_pool_last = torch.einsum("bnrt,bntd->bnrd", alpha, h_last_norm)
 
+        if self.val_mixer_layers > 0:
+            assert (
+                self.val_in_proj is not None
+                and self.val_in_norm is not None
+                and self.slot_pos_emb is not None
+                and self.val_mixer is not None
+                and self.val_mixer_norm is not None
+                and self.prop_q is not None
+                and self.prop_k is not None
+            )
+            val_tok = (
+                self.val_in_norm(
+                    self.val_in_proj(torch.cat([k_pool, v_pool_last], dim=-1))
+                )
+                + self.slot_pos_emb
+            )
+            val_flat = val_tok.reshape(
+                batch_size * num_targets, self.dynamic_rank, self.writer_dim
+            )
+            val_mixed = self.val_mixer_norm(self.val_mixer(val_flat)).reshape(
+                batch_size, num_targets, self.dynamic_rank, self.writer_dim
+            )
+            prop_logits = torch.matmul(
+                self.prop_q(val_mixed), self.prop_k(val_mixed).transpose(-1, -2)
+            ) / math.sqrt(self.writer_dim)
+            beta = torch.softmax(prop_logits, dim=-1)
+            v_prop = torch.einsum("bnij,bnjd->bnid", beta, v_pool_last)
+        else:
+            val_mixed = None
+            v_prop = None
+
         next_layers: dict[str, DynamicLayerState] = {}
         for head_key, in_feat, out_feat, indices in self._group_specs:
             idx_tensor = torch.tensor(indices, device=device, dtype=torch.long)
@@ -487,9 +562,18 @@ class DirectKVMemoryWriter(nn.Module):
             grp_v_last = v_pool_last.index_select(1, idx_tensor)  # (B, G, r_d, D)
             grp_cat = torch.cat([grp_k, grp_v_last], dim=-1)  # (B, G, r_d, 2D)
 
-            val_delta = self.val_mlps[head_key](grp_cat)
-            if head_key in self.val_skip_scales:
-                val_delta = val_delta + self.val_skip_scales[head_key] * grp_v_last
+            if val_mixed is not None and v_prop is not None:
+                grp_val_mixed = val_mixed.index_select(1, idx_tensor)
+                grp_v_prop = v_prop.index_select(1, idx_tensor)
+                val_delta = self.val_mlps[head_key](grp_val_mixed)
+                if head_key in self.val_skip_scales:
+                    val_delta = val_delta + self.val_skip_scales[head_key] * grp_v_last
+                if head_key in self.val_prop_scales:
+                    val_delta = val_delta + self.val_prop_scales[head_key] * grp_v_prop
+            else:
+                val_delta = self.val_mlps[head_key](grp_cat)
+                if head_key in self.val_skip_scales:
+                    val_delta = val_delta + self.val_skip_scales[head_key] * grp_v_last
             delta_B = val_delta.transpose(-1, -2)  # (B, G, out_feat, r_d)
             gate_B = torch.sigmoid(self.b_gates[head_key](grp_cat)).transpose(-1, -2)
 

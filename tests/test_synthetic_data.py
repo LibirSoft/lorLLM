@@ -149,6 +149,8 @@ class TestConfig(unittest.TestCase):
             "phase1_v2_easy.yaml",
             "phase1_v2_hard.yaml",
             "phase1_v3_direct_kv.yaml",
+            "phase1_v4_bidir_kv.yaml",
+            "phase1_v4_hard.yaml",
         )
         for name in config_names:
             self.assertTrue((REPO_ROOT / "configs" / name).is_file(), name)
@@ -161,6 +163,8 @@ class TestConfig(unittest.TestCase):
         cfg2a = load_config(REPO_ROOT / "configs" / "phase1_v2_easy.yaml")
         cfg2b = load_config(REPO_ROOT / "configs" / "phase1_v2_hard.yaml")
         cfg3 = load_config(REPO_ROOT / "configs" / "phase1_v3_direct_kv.yaml")
+        cfg4a = load_config(REPO_ROOT / "configs" / "phase1_v4_bidir_kv.yaml")
+        cfg4b = load_config(REPO_ROOT / "configs" / "phase1_v4_hard.yaml")
 
         self.assertEqual(cfg0.model.model_name, "Qwen/Qwen3-0.6B")
         self.assertEqual(cfg1.lora.target_modules, ["mlp.down_proj"])
@@ -178,10 +182,21 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(cfg2b.train.init_from, "runs/phase1_v2_easy/best.pt")
 
         self.assertEqual(cfg3.writer.writer_type, "direct_kv")
+        self.assertEqual(cfg3.writer.val_mixer_layers, 0)
         self.assertEqual(cfg3.lora.static_rank, 0)
         self.assertEqual(cfg3.lora.dynamic_rank, 32)
         self.assertEqual(cfg3.lora.dynamic_mode, "dynamic_ab")
         self.assertEqual(cfg3.lora.target_modules, ["self_attn.v_proj"])
+
+        self.assertEqual(cfg4a.writer.writer_type, "direct_kv")
+        self.assertEqual(cfg4a.writer.val_mixer_layers, 2)
+        self.assertEqual(cfg4a.lora.target_modules, ["self_attn.k_proj", "self_attn.v_proj"])
+        self.assertEqual(cfg4a.lora.static_rank, 16)
+        self.assertEqual(cfg4a.lora.dynamic_rank, 32)
+
+        self.assertEqual(cfg4b.writer.val_mixer_layers, 2)
+        self.assertEqual(cfg4b.data.difficulty, "full")
+        self.assertEqual(cfg4b.train.init_from, "runs/phase1_v4_bidir_kv/best.pt")
 
 
 if __name__ == "__main__":

@@ -22,7 +22,9 @@ lor/
 │   ├── phase1_singleshot.yaml         # Phase 1 v1 baseline (fixed_a, single-QA)
 │   ├── phase1_v2_easy.yaml            # Phase 1 v2a: Perceiver writer + Static LoRA (easy)
 │   ├── phase1_v2_hard.yaml            # Phase 1 v2b: Perceiver writer on full multi-task data
-│   └── phase1_v3_direct_kv.yaml       # Phase 1 v3 (Primary): DirectKVMemoryWriter + static_rank=0
+│   ├── phase1_v3_direct_kv.yaml       # Phase 1 v3: DirectKVMemoryWriter + static_rank=0
+│   ├── phase1_v4_bidir_kv.yaml        # Phase 1 v4a (Primary): Bidirectional Value Mixing + k_proj/v_proj
+│   └── phase1_v4_hard.yaml            # Phase 1 v4b: Warm-start on key_value/fact_update/multi_hop
 ├── src/dcm/
 │   ├── config.py                      # YAML <-> dataclass configuration
 │   ├── dynamic_lora.py                # Static + Dynamic LoRA layers and Memory State
@@ -54,10 +56,15 @@ lor/
    ```bash
    python3 scripts/phase0_sanity.py --config configs/phase0_sanity.yaml
    ```
-4. **Phase 1 v3 (Primary) — Zero-Shortcut `DirectKVMemoryWriter` (`static_rank=0`):**
+4. **Phase 1 v4a (Primary) — Bidirectional Value Slot Mixing (`k_proj` + `v_proj`):**
    ```bash
-   python3 scripts/train_phase1.py --config configs/phase1_v3_direct_kv.yaml
-   python3 scripts/eval_baselines.py --config configs/phase1_v3_direct_kv.yaml --checkpoint runs/phase1_v3_direct_kv/best.pt
+   python3 scripts/train_phase1.py --config configs/phase1_v4_bidir_kv.yaml
+   python3 scripts/eval_baselines.py --config configs/phase1_v4_bidir_kv.yaml --checkpoint runs/phase1_v4_bidir_kv/best.pt
+   ```
+5. **Phase 1 v4b — Full Multi-Task Curriculum (`key_value`, `fact_update`, `multi_hop`):**
+   ```bash
+   python3 scripts/train_phase1.py --config configs/phase1_v4_hard.yaml
+   python3 scripts/eval_baselines.py --config configs/phase1_v4_hard.yaml --checkpoint runs/phase1_v4_hard/best.pt
    ```
    True parametric memory transfer is verified when **DCM EM >> Swapped Memory EM** and **DCM LM << Swapped Memory LM**.
 
