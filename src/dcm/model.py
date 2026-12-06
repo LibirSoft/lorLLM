@@ -62,6 +62,24 @@ def load_base_model_and_tokenizer(
     return base_model, tokenizer
 
 
+def _apply_layer_input_norms(
+    base_model: nn.Module, hidden_states: tuple[torch.Tensor, ...]
+) -> tuple[torch.Tensor, ...]:
+    """Apply each decoder layer's frozen input_layernorm to its input hidden state."""
+    layers = getattr(getattr(base_model, "model", None), "layers", None)
+    if layers is None or len(layers) != len(hidden_states) - 1:
+        return hidden_states
+
+    normed: list[torch.Tensor] = []
+    for i, layer in enumerate(layers):
+        hs = hidden_states[i]
+        if hasattr(layer, "input_layernorm"):
+            hs = layer.input_layernorm(hs)
+        normed.append(hs)
+    normed.append(hidden_states[-1])
+    return tuple(normed)
+
+
 class DCMModel(nn.Module):
     """Combines frozen base LLM, Static LoRA, Dynamic LoRA, and PerceiverMemoryWriter."""
 
@@ -110,6 +128,7 @@ class DCMModel(nn.Module):
         self,
         chunk_input_ids: torch.Tensor,
         chunk_attention_mask: torch.Tensor,
+        apply_input_layernorm: bool = False,
     ) -> tuple[torch.Tensor, ...]:
         """Run frozen base model (without LoRA) to extract per-layer chunk representations."""
         with torch.no_grad(), self.manager.base_only():
@@ -119,7 +138,10 @@ class DCMModel(nn.Module):
                 output_hidden_states=True,
                 use_cache=False,
             )
-        return outputs.hidden_states
+            hidden_states = outputs.hidden_states
+            if apply_input_layernorm:
+                hidden_states = _apply_layer_input_norms(self.base_model, hidden_states)
+        return hidden_states
 
     def write_memory(
         self,
@@ -128,8 +150,14 @@ class DCMModel(nn.Module):
         prev_memory: Optional[DynamicMemoryState] = None,
     ) -> DynamicMemoryState:
         """Encode a context chunk and return updated DynamicMemoryState."""
+        apply_norm = bool(
+            self.cfg.writer.use_input_layernorm
+            and self.cfg.writer.writer_type == "direct_kv"
+        )
         hidden_states = self.encode_chunk_hidden_states(
-            chunk_input_ids, chunk_attention_mask
+            chunk_input_ids,
+            chunk_attention_mask,
+            apply_input_layernorm=apply_norm,
         )
         return self.writer(hidden_states, chunk_attention_mask, prev_memory=prev_memory)
 

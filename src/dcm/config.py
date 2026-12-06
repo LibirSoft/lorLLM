@@ -39,6 +39,10 @@ class WriterConfig:
     val_skip_init: float = 0.02
     val_prop_init: float = 0.02
     val_mixer_layers: int = 0
+    bidir_chunk_layers: int = 0
+    whitened_keys: bool = False
+    key_ridge_init: float = 0.1
+    use_input_layernorm: bool = False
     key_scale_init: float = 2.0
     use_last_layer_hs: bool = True
     gate_init_bias: float = 2.0

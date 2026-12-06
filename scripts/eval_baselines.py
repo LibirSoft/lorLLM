@@ -90,6 +90,10 @@ def main() -> None:
     write_time_s = 0.0
     gen_time_s = {"teacher": 0.0, "empty": 0.0, "swapped": 0.0, "dcm": 0.0}
     session_mib_per_sample = 0.0
+    dcm_wrong_total = 0
+    dcm_wrong_in_chunk = 0
+    sample_previews: list[dict[str, str]] = []
+    sample_offset = 0
 
     for batch in loader:
         chunk_ids = batch["chunk_input_ids"].to(device)
@@ -165,27 +169,49 @@ def main() -> None:
         gen_time_s["dcm"] += time.perf_counter() - t0
 
         for i, (gold, task) in enumerate(zip(golds, task_types)):
+            ex = examples[sample_offset + i]
             g_norm = normalize_answer(gold)
             counts["all"] += 1
             counts[task] += 1
 
+            decoded: dict[str, str] = {}
             for mode_name, gen_tensor in (
                 ("teacher", t_gen),
                 ("empty", e_gen),
                 ("dcm", d_gen),
             ):
                 pred = tokenizer.decode(gen_tensor[i], skip_special_tokens=True)
+                decoded[mode_name] = pred
                 if normalize_answer(pred) == g_norm:
                     hits[mode_name]["all"] += 1
                     hits[mode_name][task] += 1
 
+            d_norm = normalize_answer(decoded["dcm"])
+            if d_norm != g_norm:
+                dcm_wrong_total += 1
+                if d_norm and d_norm in ex.chunk_text.lower():
+                    dcm_wrong_in_chunk += 1
+
+            sw_pred_txt = "n/a"
             if sw_gen is not None:
                 swapped_counts["all"] += 1
                 swapped_counts[task] += 1
-                sw_pred = tokenizer.decode(sw_gen[i], skip_special_tokens=True)
-                if normalize_answer(sw_pred) == g_norm:
+                sw_pred_txt = tokenizer.decode(sw_gen[i], skip_special_tokens=True)
+                if normalize_answer(sw_pred_txt) == g_norm:
                     hits["swapped"]["all"] += 1
                     hits["swapped"][task] += 1
+
+            if len(sample_previews) < 6:
+                sample_previews.append(
+                    {
+                        "gold": gold,
+                        "teacher": decoded["teacher"].strip(),
+                        "swapped": sw_pred_txt.strip(),
+                        "dcm": decoded["dcm"].strip(),
+                    }
+                )
+
+        sample_offset += bsz
 
     total_n = max(1, counts["all"])
     total_sw = max(1, swapped_counts["all"])
@@ -223,6 +249,22 @@ def main() -> None:
         f"{pct('dcm', 'fact_update')} | {pct('dcm', 'multi_hop')} | "
         f"{session_mib_per_sample:.2f} MiB | {write_ms:.1f} | {(gen_time_s['dcm']/total_n)*1000:.1f} |"
     )
+
+    if dcm_wrong_total > 0:
+        in_chunk_pct = (dcm_wrong_in_chunk / dcm_wrong_total) * 100.0
+        print(
+            f"\n**Error X-Ray:** {dcm_wrong_in_chunk}/{dcm_wrong_total} wrong DCM predictions "
+            f"({in_chunk_pct:.1f}%) matched another entity's value inside the same chunk."
+        )
+    else:
+        print("\n**Error X-Ray:** 0 wrong DCM predictions!")
+
+    print("\n**Sample Predictions (first 6):**")
+    for idx, row in enumerate(sample_previews, start=1):
+        print(
+            f"  [{idx}] Gold: {row['gold']} | Teacher: {row['teacher']} | "
+            f"Swapped: {row['swapped']} | DCM: {row['dcm']}"
+        )
 
 
 if __name__ == "__main__":

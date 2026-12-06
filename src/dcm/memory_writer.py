@@ -311,6 +311,9 @@ class DirectKVMemoryWriter(nn.Module):
         self.writer_dim = writer_cfg.writer_dim
         self.max_memory_norm = writer_cfg.max_memory_norm
         self.val_mixer_layers = writer_cfg.val_mixer_layers
+        self.bidir_chunk_layers = writer_cfg.bidir_chunk_layers
+        self.whitened_keys = writer_cfg.whitened_keys
+        self.use_input_layernorm = writer_cfg.use_input_layernorm
 
         unique_suffixes = sorted({spec.suffix for spec in self.target_specs})
         self.suffix_to_id = {sfx: idx for idx, sfx in enumerate(unique_suffixes)}
@@ -335,6 +338,34 @@ class DirectKVMemoryWriter(nn.Module):
         self.pos_log_sigma = nn.Parameter(
             torch.full((dynamic_rank,), math.log(max(1e-3, writer_cfg.pos_prior_init_scale)))
         )
+
+        if self.bidir_chunk_layers > 0:
+            self.chunk_bidir_in = nn.Linear(hidden_size, self.writer_dim)
+            self.chunk_bidir_norm_in = nn.LayerNorm(self.writer_dim)
+            chunk_encoder_layer = nn.TransformerEncoderLayer(
+                d_model=self.writer_dim,
+                nhead=writer_cfg.num_heads,
+                dim_feedforward=self.writer_dim * 4,
+                dropout=writer_cfg.dropout,
+                activation="gelu",
+                batch_first=True,
+                norm_first=True,
+            )
+            self.chunk_bidir_encoder = nn.TransformerEncoder(
+                chunk_encoder_layer,
+                num_layers=self.bidir_chunk_layers,
+                enable_nested_tensor=False,
+            )
+            self.chunk_bidir_norm_out = nn.LayerNorm(self.writer_dim)
+            self.chunk_bidir_out = nn.Linear(self.writer_dim, hidden_size)
+            nn.init.zeros_(self.chunk_bidir_out.weight)
+            nn.init.zeros_(self.chunk_bidir_out.bias)
+        else:
+            self.chunk_bidir_in = None
+            self.chunk_bidir_norm_in = None
+            self.chunk_bidir_encoder = None
+            self.chunk_bidir_norm_out = None
+            self.chunk_bidir_out = None
 
         if self.val_mixer_layers > 0:
             self.slot_pos_emb = nn.Parameter(
@@ -376,6 +407,7 @@ class DirectKVMemoryWriter(nn.Module):
         self.key_mlps = nn.ModuleDict()
         self.key_projs = nn.ModuleDict()
         self.key_log_scales = nn.ParameterDict()
+        self.key_ridge_logits = nn.ParameterDict()
         self.val_mlps = nn.ModuleDict()
         self.val_skip_scales = nn.ParameterDict()
         self.val_prop_scales = nn.ParameterDict()
@@ -429,6 +461,11 @@ class DirectKVMemoryWriter(nn.Module):
                 self.key_log_scales[head_key] = nn.Parameter(
                     torch.full((1,), math.log(max(1e-5, init_scale)))
                 )
+                if self.whitened_keys:
+                    ridge_delta = max(1e-3, float(writer_cfg.key_ridge_init) - 0.02)
+                    self.key_ridge_logits[head_key] = nn.Parameter(
+                        torch.full((1,), math.log(math.expm1(ridge_delta)))
+                    )
 
                 a_gate = nn.Linear(hidden_size, 1)
                 nn.init.zeros_(a_gate.weight)
@@ -481,20 +518,35 @@ class DirectKVMemoryWriter(nn.Module):
         )
         batch_size, num_targets, seq_len, _ = h_in.shape
 
-        h_in_norm = self.in_norm(h_in)
-        h_last = hidden_states_by_layer[-1].to(device=device, dtype=torch.float32)
-        h_last_norm = (
-            self.last_norm(h_last)
-            .unsqueeze(1)
-            .expand(-1, num_targets, -1, -1)
-        )
-
         valid_mask = chunk_attention_mask.to(device=device).bool()
         if not torch.all(valid_mask.any(dim=1)):
             raise ValueError("Every chunk in batch must contain at least one valid token.")
 
+        h_in_router = self.in_norm(h_in)
+        h_in_key = h_in if self.use_input_layernorm else h_in_router
+
+        h_last = hidden_states_by_layer[-1].to(device=device, dtype=torch.float32)
+        h_last_base = self.last_norm(h_last)
+        if self.bidir_chunk_layers > 0:
+            assert (
+                self.chunk_bidir_in is not None
+                and self.chunk_bidir_norm_in is not None
+                and self.chunk_bidir_encoder is not None
+                and self.chunk_bidir_norm_out is not None
+                and self.chunk_bidir_out is not None
+            )
+            c_tok = self.chunk_bidir_norm_in(self.chunk_bidir_in(h_last_base))
+            c_out = self.chunk_bidir_encoder(c_tok, src_key_padding_mask=~valid_mask)
+            h_last_ctx = self.last_norm(
+                h_last_base + self.chunk_bidir_out(self.chunk_bidir_norm_out(c_out))
+            )
+        else:
+            h_last_ctx = h_last_base
+
+        h_last_norm = h_last_ctx.unsqueeze(1).expand(-1, num_targets, -1, -1)
+
         router_k = self.router_k_norm(
-            self.router_key_proj(torch.cat([h_in_norm, h_last_norm], dim=-1))
+            self.router_key_proj(torch.cat([h_in_router, h_last_norm], dim=-1))
         )  # (B, N, T_c, D_w)
         cond_emb = self.layer_emb(self.target_layer_ids) + self.suffix_emb(
             self.target_suffix_ids
@@ -521,8 +573,36 @@ class DirectKVMemoryWriter(nn.Module):
         logits = logits.masked_fill(~valid_mask.view(batch_size, 1, 1, seq_len), -1e9)
         alpha = torch.softmax(logits, dim=-1)  # (B, N, r_d, T_c)
 
-        k_pool = torch.einsum("bnrt,bntd->bnrd", alpha, h_in_norm)
+        k_pool = torch.einsum("bnrt,bntd->bnrd", alpha, h_in_key)
         v_pool_last = torch.einsum("bnrt,bntd->bnrd", alpha, h_last_norm)
+
+        if self.bidir_chunk_layers > 0:
+            self.chunk_bidir_in = nn.Linear(hidden_size, self.writer_dim)
+            self.chunk_bidir_norm_in = nn.LayerNorm(self.writer_dim)
+            chunk_encoder_layer = nn.TransformerEncoderLayer(
+                d_model=self.writer_dim,
+                nhead=writer_cfg.num_heads,
+                dim_feedforward=self.writer_dim * 4,
+                dropout=writer_cfg.dropout,
+                activation="gelu",
+                batch_first=True,
+                norm_first=True,
+            )
+            self.chunk_bidir_encoder = nn.TransformerEncoder(
+                chunk_encoder_layer,
+                num_layers=self.bidir_chunk_layers,
+                enable_nested_tensor=False,
+            )
+            self.chunk_bidir_norm_out = nn.LayerNorm(self.writer_dim)
+            self.chunk_bidir_out = nn.Linear(self.writer_dim, hidden_size)
+            nn.init.zeros_(self.chunk_bidir_out.weight)
+            nn.init.zeros_(self.chunk_bidir_out.bias)
+        else:
+            self.chunk_bidir_in = None
+            self.chunk_bidir_norm_in = None
+            self.chunk_bidir_encoder = None
+            self.chunk_bidir_norm_out = None
+            self.chunk_bidir_out = None
 
         if self.val_mixer_layers > 0:
             assert (
@@ -582,9 +662,17 @@ class DirectKVMemoryWriter(nn.Module):
                     a_raw = grp_k + self.key_mlps[head_key](grp_k)
                 else:
                     a_raw = self.key_projs[head_key](grp_k)
-                delta_A = F.normalize(a_raw, p=2, dim=-1, eps=1e-6) * torch.exp(
-                    self.key_log_scales[head_key]
-                )
+                k_unit = F.normalize(a_raw, p=2, dim=-1, eps=1e-6)
+                if self.whitened_keys and head_key in self.key_ridge_logits:
+                    gram = torch.matmul(k_unit, k_unit.transpose(-1, -2))
+                    eye = torch.eye(
+                        self.dynamic_rank, device=device, dtype=torch.float32
+                    ).view(1, 1, self.dynamic_rank, self.dynamic_rank)
+                    ridge = F.softplus(self.key_ridge_logits[head_key]) + 0.02
+                    k_orth = torch.linalg.solve(gram + ridge * eye, k_unit)
+                    delta_A = k_orth * torch.exp(self.key_log_scales[head_key])
+                else:
+                    delta_A = k_unit * torch.exp(self.key_log_scales[head_key])
                 gate_A = torch.sigmoid(self.a_gates[head_key](grp_k))
             else:
                 delta_A = None

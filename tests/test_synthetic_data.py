@@ -151,6 +151,8 @@ class TestConfig(unittest.TestCase):
             "phase1_v3_direct_kv.yaml",
             "phase1_v4_bidir_kv.yaml",
             "phase1_v4_hard.yaml",
+            "phase1_v5_whitened_kv.yaml",
+            "phase1_v5_hard.yaml",
         )
         for name in config_names:
             self.assertTrue((REPO_ROOT / "configs" / name).is_file(), name)
@@ -165,6 +167,8 @@ class TestConfig(unittest.TestCase):
         cfg3 = load_config(REPO_ROOT / "configs" / "phase1_v3_direct_kv.yaml")
         cfg4a = load_config(REPO_ROOT / "configs" / "phase1_v4_bidir_kv.yaml")
         cfg4b = load_config(REPO_ROOT / "configs" / "phase1_v4_hard.yaml")
+        cfg5a = load_config(REPO_ROOT / "configs" / "phase1_v5_whitened_kv.yaml")
+        cfg5b = load_config(REPO_ROOT / "configs" / "phase1_v5_hard.yaml")
 
         self.assertEqual(cfg0.model.model_name, "Qwen/Qwen3-0.6B")
         self.assertEqual(cfg1.lora.target_modules, ["mlp.down_proj"])
@@ -197,6 +201,18 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(cfg4b.writer.val_mixer_layers, 2)
         self.assertEqual(cfg4b.data.difficulty, "full")
         self.assertEqual(cfg4b.train.init_from, "runs/phase1_v4_bidir_kv/best.pt")
+
+        self.assertEqual(cfg5a.writer.writer_type, "direct_kv")
+        self.assertEqual(cfg5a.writer.bidir_chunk_layers, 2)
+        self.assertTrue(cfg5a.writer.whitened_keys)
+        self.assertTrue(cfg5a.writer.use_input_layernorm)
+        self.assertEqual(cfg5a.lora.static_rank, 0)
+        self.assertEqual(cfg5a.lora.target_modules, ["self_attn.v_proj"])
+
+        self.assertEqual(cfg5b.writer.bidir_chunk_layers, 2)
+        self.assertTrue(cfg5b.writer.whitened_keys)
+        self.assertEqual(cfg5b.data.difficulty, "full")
+        self.assertEqual(cfg5b.train.init_from, "runs/phase1_v5_whitened_kv/best.pt")
 
 
 if __name__ == "__main__":
