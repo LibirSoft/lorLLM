@@ -1,38 +1,38 @@
 # Dynamic Context Matrix (DCM)
 
-> **Araştırma önerisi:** Transformer tabanlı LLM'lerde uzun konuşma geçmişini, büyüyen bir KV cache yerine konuşmaya özel, sabit boyutlu ve dinamik düşük rank'lı ağırlık matrislerinde temsil etmek.
+> **Research proposal:** Representing long conversation history in Transformer-based LLMs as conversation-specific, fixed-size dynamic low-rank weight matrices instead of a growing KV cache.
 
 ## 1. Problem
 
-Mevcut Transformer mimarilerinde model ağırlıkları inference sırasında sabit kalır. Konuşma geçmişi context window içerisinde tutulur ve geçmiş token'ların key/value temsilleri KV cache'te saklanır.
+In current Transformer architectures, model weights remain fixed during inference. Conversation history is kept inside the context window, and key/value representations of past tokens are stored in the KV cache.
 
-Konuşma uzadıkça:
+As a conversation grows longer:
 
-- KV cache'in bellek tüketimi artar.
-- Full attention kullanan modellerde yeni token üretmenin attention maliyeti artar.
-- Context window sınırına ulaşıldığında eski bilgiler silinir, özetlenir veya haricî bir retrieval mekanizmasıyla geri getirilir.
-- Uzun context içerisinde ilgili bilgilerin doğru kullanılması her zaman garanti değildir.
+- KV cache memory consumption increases.
+- In models using full attention, the attention cost of generating each new token increases.
+- When the context window limit is reached, older information is dropped, summarized, or retrieved via an external retrieval mechanism.
+- Accurate utilization of relevant facts within a long context is not always guaranteed.
 
-Temel soru: **Bir LLM'i, geçmiş konuşmayı token dizisi olarak taşımak yerine sabit boyutlu bir ağırlık matrisinden okuyacak şekilde eğitebilir miyiz?**
+Core question: **Can we train an LLM to read past conversation state from a fixed-size weight matrix rather than carrying the conversation history as a sequence of tokens?**
 
-## 2. Önerilen yaklaşım
+## 2. Proposed Approach
 
-LoRA'yı klasik bir fine-tuning yöntemi olmaktan çıkarıp konuşmaya özel bir çalışma belleği (working memory) olarak kullanmak.
+Repurpose LoRA from a traditional fine-tuning method into a conversation-specific working memory.
 
-Buradaki amaç continual learning, kullanıcı kişiselleştirmesi veya kalıcı bilgi öğrenimi değildir. Modelin genel bilgisi ve yetenekleri inference sırasında değişmez. Yalnızca mevcut konuşmanın geçici durumu değişir.
+The goal here is not continual learning, user personalization, or permanent knowledge acquisition. The model's general knowledge and capabilities remain unchanged during inference; only the temporary state of the current conversation evolves.
 
-Sistem dört ana bileşenden oluşur:
+The system consists of four main components:
 
-| Bileşen | Görevi | Inference sırasında |
+| Component | Role | During inference |
 |---|---|---|
-| Base model | Genel dil ve akıl yürütme yetenekleri | Frozen |
-| Static LoRA | Modelin parametrik hafızayı kullanmayı öğrenmesi | Frozen |
-| Memory Writer | Yeni bağlamı mevcut hafızaya işlemesi | Ağırlıkları frozen |
-| Dynamic Context Matrix | Konuşmanın geçici hafızası | Mutable |
+| Base model | General language and reasoning capabilities | Frozen |
+| Static LoRA | Teaches the model how to use parametric memory | Frozen |
+| Memory Writer | Encodes new context into the existing memory | Weights frozen |
+| Dynamic Context Matrix | Temporary working memory for the conversation | Mutable |
 
-Static LoRA eğitimden sonra base model ile birleştirilebilir. Dynamic Context Matrix ise hiçbir zaman kalıcı olarak base model ile birleştirilmez. Her session kendi matrislerine sahiptir ve session sona erdiğinde bu durum sıfırlanabilir.
+Static LoRA can be merged into the base model after training. The Dynamic Context Matrix, however, is never permanently merged into the base model. Each session owns its own matrices, and this state can be discarded once the session ends.
 
-## 3. Mimari
+## 3. Architecture
 
 ```mermaid
 flowchart TD
@@ -47,55 +47,55 @@ flowchart TD
     N -. Next update .-> M
 ```
 
-### 3.1. Matematiksel temsil
+### 3.1. Mathematical Formulation
 
-Standart LoRA uygulanan bir linear layer için önerilen işlem:
+For a linear layer with standard LoRA applied, the proposed operation is:
 
 $$
 y_t = W_{base}x_t + \frac{\alpha_s}{r_s}B_sA_sx_t + \frac{\alpha_d}{r_d}B_tA_tx_t
 $$
 
-- $W_{base}$: Orijinal model ağırlıkları.
-- $A_s, B_s$: Kalıcı olarak eğitilen ve inference sırasında dondurulan Static LoRA matrisleri.
-- $A_t, B_t$: Mevcut konuşmanın geçici context matrisleri.
-- $r_s, r_d$: İlgili adapter'ların rank değerleri.
-- $x_t$: İlgili katmanın mevcut token için hidden state'i.
+- $W_{base}$: Original base model weights.
+- $A_s, B_s$: Permanently trained Static LoRA matrices, frozen during inference.
+- $A_t, B_t$: Temporary context matrices for the current conversation.
+- $r_s, r_d$: Rank values of the respective adapters.
+- $x_t$: Hidden state of the corresponding layer for the current token.
 
-Dynamic LoRA'nın temsil ettiği durum:
+State represented by Dynamic LoRA:
 
 $$
 M_t = (A_t, B_t)
 $$
 
-Memory Writer'ın görevi:
+Role of the Memory Writer:
 
 $$
 M_{t+1} = f_\theta(M_t, C_t)
 $$
 
-Burada $C_t$ yeni gelen veya local context'ten çıkarılacak token bloğunu, $\theta$ ise önceden eğitilmiş Memory Writer ağırlıklarını temsil eder.
+Here, $C_t$ denotes the incoming token block or the block evicted from the local context, and $\theta$ denotes the pre-trained weights of the Memory Writer.
 
-Bu yapı recurrent bir state oluşturur. Yeni hafızanın hesaplanabilmesi için konuşmanın tamamının yeniden okunması gerekmez.
+This structure forms a recurrent state: computing the updated memory does not require re-reading the entire conversation.
 
-### 3.2. Alternatif: Sabit A, dinamik B
+### 3.2. Alternative: Fixed A, Dynamic B
 
-Her iki düşük rank'lı matrisi güncellemek yerine A matrisi eğitim sırasında öğrenilip dondurulabilir:
+Instead of updating both low-rank matrices, the $A$ matrix can be learned during training and then frozen:
 
 $$
 \Delta W_t = B_t A_{fixed}
 $$
 
-Memory Writer bu durumda yalnızca B matrisini üretir veya günceller. Bu yöntem session başına bellek tüketimini ve yazma mekanizmasının karmaşıklığını azaltabilir. Buna karşılık hafızanın temsil kapasitesini sınırlayabilir. İki yaklaşım da deneysel olarak karşılaştırılmalıdır.
+In this case, the Memory Writer only generates or updates the $B$ matrix. This approach can reduce per-session memory consumption and the complexity of the write mechanism, though it may limit memory representational capacity. Both approaches should be compared experimentally.
 
-## 4. Modelin eğitilmesi
+## 4. Training the Model
 
-Normal bir LLM, dinamik LoRA ağırlıklarını çalışma belleği olarak kullanmak üzere eğitilmemiştir. Bu nedenle inference sırasında konuşma verileriyle sıradan LoRA fine-tuning yapmak yerine, modele önceden **hafızayı okuma ve yazma mekanizması** öğretilmelidir.
+A standard LLM is not trained to use dynamic LoRA weights as working memory. Therefore, instead of running ordinary LoRA fine-tuning on conversational data at inference time, the model must first be taught **how to read from and write to this parametric memory**.
 
-Bu aşama sıfırdan pretraining olmak zorunda değildir. Mevcut bir pretrained LLM dondurularak Static LoRA ve Memory Writer birlikte eğitilebilir.
+This stage does not require pretraining from scratch. An existing pretrained LLM can be kept frozen while Static LoRA and the Memory Writer are trained jointly.
 
-### 4.1. Teacher–Student distillation
+### 4.1. Teacher–Student Distillation
 
-Aynı pretrained model teacher ve student için kullanılabilir.
+The same pretrained model can serve as both Teacher and Student.
 
 ```mermaid
 flowchart TD
@@ -111,22 +111,22 @@ flowchart TD
     R --> K
 ```
 
-Teacher konuşmanın tamamını görür. Student ise yalnızca dinamik context matrix ve küçük bir local context üzerinden aynı cevabı üretmeye çalışır.
+The Teacher sees the full conversation context. The Student attempts to produce the same response using only the dynamic context matrix and a small local context.
 
-Örnek eğitim hedefi:
+Example training objective:
 
 $$
 \mathcal{L} = \lambda_{KD}D_{KL}(p_T \parallel p_S) + \lambda_{LM}\mathcal{L}_{NTP}
 $$
 
-- KL divergence: Student'ın teacher token olasılık dağılımını taklit etmesini sağlar.
-- Next-token prediction: Student'ın hedef token'ları doğru üretmesini destekler.
+- KL divergence: Encourages the Student to match the Teacher's token probability distribution.
+- Next-token prediction: Supports accurate generation of target tokens by the Student.
 
-İhtiyaç duyulursa doğrudan bilgi hatırlama, eski bilgiyi koruma veya güncellenmiş bilgiyi doğru kullanma hedefleri de eklenebilir.
+If needed, additional objectives for direct fact recall, retaining older facts, or correctly utilizing updated facts can also be included.
 
-### 4.2. Recurrent training
+### 4.2. Recurrent Training
 
-Tek bir context'i matrise sıkıştırmayı öğrenmek yeterli değildir. Modelin çok sayıda ardışık memory update boyunca bilgiyi korumayı öğrenmesi gerekir.
+Learning to compress a single context block into a matrix is not enough. The model must learn to preserve information across many sequential memory updates.
 
 ```text
 M0 = empty_memory
@@ -137,34 +137,34 @@ M3 = writer(M2, chunk_3)
 Mn = writer(Mn-1, chunk_n)
 ```
 
-Eğitim sırasında farklı adımlarda geçmiş bilgiye yönelik sorular sorulur. Gradients, uygun uzunluktaki unroll üzerinden Memory Writer ve Static LoRA'ya aktarılır. Uzun unroll'lar eğitim belleğini artıracağından truncated backpropagation veya checkpointing denenebilir; bunların uzun vadeli hatırlamaya etkisi ayrıca ölçülmelidir.
+During training, questions targeting earlier facts are asked at various steps. Gradients are propagated back to the Memory Writer and Static LoRA across an unroll of appropriate length. Since long unrolls increase training memory consumption, truncated backpropagation or gradient checkpointing can be used, and their impact on long-horizon recall should be measured separately.
 
-Eğitim tamamlandığında Memory Writer ve Static LoRA dondurulur. Inference sırasında gradient descent veya optimizer gerekmemesi hedeflenir; yalnızca forward pass ile session state güncellenir.
+Once training is complete, the Memory Writer and Static LoRA are frozen. At inference time, the goal is to require no gradient descent or optimizer—updating the session state solely through a forward pass.
 
-## 5. Inference akışı
+## 5. Inference Flow
 
-1. Yeni konuşma için boş bir context matrix oluşturulur.
-2. Model kısa bir local context kullanarak normal token üretimine başlar.
-3. Local context sınırına yaklaşıldığında eski token bloğu Memory Writer tarafından mevcut context matrix'e işlenir.
-4. İşlenen eski token'lar local context ve KV cache'ten çıkarılır.
-5. Model yeni context matrix ve kalan local context ile üretime devam eder.
-6. Konuşma sona erdiğinde session matrix silinir; kalıcı model ağırlıkları değişmeden kalır.
+1. An empty context matrix is initialized for a new conversation.
+2. The model begins normal token generation using a short local context.
+3. When the local context approaches its limit, the oldest block of tokens is written into the current context matrix by the Memory Writer.
+4. The processed older tokens are evicted from the local context and KV cache.
+5. The model continues generation using the updated context matrix and the remaining local context.
+6. When the conversation ends, the session matrix is discarded; permanent model weights remain untouched.
 
-Önemli ayrıntı: Dynamic LoRA değiştiğinde mevcut KV cache'in bir kısmı eski ağırlıklarla hesaplanmış olabilir. İlk prototipte her memory update sonrasında kalan kısa local context'in KV cache'ini yeniden hesaplamak, doğruluk açısından daha güvenli bir baseline oluşturur. Sonraki aşamada cache invalidation maliyeti mimari değişikliklerle azaltılabilir.
+Important detail: When Dynamic LoRA changes, part of the existing KV cache may have been computed with older adapter weights. In the initial prototype, recomputing the KV cache for the remaining short local context after each memory update provides a safer baseline for correctness. In a later stage, cache invalidation overhead can be reduced through architectural improvements.
 
-## 6. Bellek avantajı
+## 6. Memory Advantage
 
-Varsayımsal bir Transformer:
+Hypothetical Transformer:
 
-- 32 layer
+- 32 layers
 - Hidden size: 4096
-- 8 KV head
+- 8 KV heads
 - Head dimension: 128
-- BF16 (2 byte)
+- BF16 (2 bytes)
 - Dynamic LoRA rank: 16
-- Her layer'da yalnızca bir adet 4096 × 4096 linear matrise adapter uygulanması
+- Adapter applied to only one 4096 × 4096 linear matrix per layer
 
-Standart KV cache:
+Standard KV cache:
 
 $$
 \text{KV bytes} = 2 \times L \times H_{KV} \times d_{head} \times T \times b
@@ -176,96 +176,96 @@ $$
 \text{Memory bytes} = L \times r \times (d_{in} + d_{out}) \times b
 $$
 
-| Konuşma uzunluğu | Standart KV cache | Dynamic LoRA | LoRA + 512 token local KV cache |
+| Conversation length | Standard KV cache | Dynamic LoRA | LoRA + 512-token local KV cache |
 |---:|---:|---:|---:|
-| 8 Ki token | 1 GiB | 8 MiB | 72 MiB |
-| 32 Ki token | 4 GiB | 8 MiB | 72 MiB |
-| 128 Ki token | 16 GiB | 8 MiB | 72 MiB |
-| 1024 Ki token | 128 GiB | 8 MiB | 72 MiB |
+| 8 Ki tokens | 1 GiB | 8 MiB | 72 MiB |
+| 32 Ki tokens | 4 GiB | 8 MiB | 72 MiB |
+| 128 Ki tokens | 16 GiB | 8 MiB | 72 MiB |
+| 1024 Ki tokens | 128 GiB | 8 MiB | 72 MiB |
 
-128 Ki token seviyesinde bu örneğin yalnızca dinamik adapter state'i, KV cache'ten 2048 kat küçüktür. 512 token'lık local KV cache de dahil edildiğinde session belleği yaklaşık 228 kat küçülür.
+At the 128 Ki-token scale, the dynamic adapter state alone in this example is 2048× smaller than the KV cache. Even when including a 512-token local KV cache, total session memory shrinks by roughly 228×.
 
-Bu teorik bir depolama hesabıdır; ölçülmüş bir performans sonucu değildir. Model ağırlıkları, Memory Writer, geçici activation'lar, allocator maliyetleri ve ek adapter hedefleri dahil değildir. Ayrıca iki yöntemin eşit miktarda bilgiyi eşit doğrulukla temsil ettiği varsayılmamaktadır.
+This is a theoretical storage calculation, not a measured benchmark result. Model weights, the Memory Writer, temporary activations, allocator overhead, and additional adapter targets are excluded. Moreover, it is not assumed that both methods represent the same amount of information with equal accuracy.
 
-## 7. Beklenen karmaşıklık
+## 7. Expected Complexity
 
-| Özellik | Full-attention Transformer | Dynamic Context Matrix |
+| Property | Full-Attention Transformer | Dynamic Context Matrix |
 |---|---|---|
-| Session belleği | O(T) | O(1), sabit rank ve local window ile |
-| Yeni token'ın attention maliyeti | O(T) | O(w), sabit local window ile |
-| Geçmişe erişim | Token-level attention | Parametrik hafıza |
-| Hafıza güncellemesi | KV append | Öğrenilmiş recurrent update |
-| Inference sırasında backpropagation | Yok | Hedef: yok |
-| Kalıcı ağırlık güncellemesi | Yok | Yok |
-| Bilgi saklama | Ayrı KV temsilleri | Kayıplı, sıkıştırılmış temsil |
+| Session memory | O(T) | O(1), with fixed rank and local window |
+| Attention cost per new token | O(T) | O(w), with fixed local window |
+| Access to history | Token-level attention | Parametric memory |
+| Memory update | KV append | Learned recurrent update |
+| Backpropagation at inference | None | Target: none |
+| Permanent weight updates | None | None |
+| Information storage | Explicit KV representations | Lossy, compressed representation |
 
-$T$ toplam geçmiş token sayısını, $w$ sabit local window uzunluğunu gösterir. Memory Writer, dinamik adapter işlemleri ve KV cache yeniden hesaplama maliyetleri ayrıca hesaba katılmalıdır. Sabit bellek tüketimi tek başına daha hızlı inference garantisi değildir.
+$T$ denotes the total number of past tokens, and $w$ denotes the fixed local window length. Memory Writer execution, dynamic adapter operations, and KV cache recomputation costs must also be accounted for. Constant memory consumption alone does not guarantee faster inference.
 
-## 8. Açık araştırma problemleri
+## 8. Open Research Questions
 
-- **Memory capacity:** Sabit rank'lı bir state ne kadar kullanışlı bilgiyi saklayabilir? Sınırsız geçmişi sonlu bir state içinde kayıpsız saklamak mümkün değildir.
-- **Memory interference:** Yeni bilgiler yazılırken eski bilgiler ne ölçüde bozulur?
-- **Exact recall:** İsim, sayı, kod, rastgele ID ve verbatim metin gibi ayrıntılar doğru geri çağrılabilir mi?
-- **Temporal reasoning:** Model bir bilginin ne zaman söylendiğini, sonradan değişip değişmediğini veya hangi konuşmacıya ait olduğunu anlayabilir mi?
-- **Training stability:** Kısa memory update zincirleriyle eğitilen model çok daha uzun konuşmalara genelleme yapabilir mi?
-- **Inference efficiency:** Memory Writer ve cache refresh maliyeti, uzun attention maliyetinden elde edilen kazancı ortadan kaldırıyor mu?
-- **Adapter placement:** Attention Q/K/V/O veya MLP projeksiyonlarından hangileri hafızayı kullanmak için en uygun hedefler?
-- **Session isolation:** Farklı session'lar birbirlerinin dinamik adapter'larını görmeden aynı base modeli paylaşabilir mi?
+- **Memory capacity:** How much useful information can a fixed-rank state store? Losslessly storing unbounded history in a finite state is impossible.
+- **Memory interference:** To what extent are older facts degraded when new information is written?
+- **Exact recall:** Can fine-grained details such as names, numbers, codes, random IDs, and verbatim text be recalled accurately?
+- **Temporal reasoning:** Can the model tell when a fact was stated, whether it was later updated, or which speaker it belongs to?
+- **Training stability:** Can a model trained on short memory-update chains generalize to much longer conversations?
+- **Inference efficiency:** Does the overhead of the Memory Writer and cache refresh cancel out the savings from avoiding long-context attention?
+- **Adapter placement:** Which projections—attention Q/K/V/O or MLP projections—are best suited for reading from parametric memory?
+- **Session isolation:** Can different sessions share the same base model without observing each other's dynamic adapters?
 
-## 9. RTX 5090 ile proof of concept
+## 9. Proof of Concept with RTX 5090
 
-İlk aşamada amaç en güçlü modeli elde etmek değil, hafıza mekanizmasının gerçekten çalışıp çalışmadığını ölçmek olmalı.
+In the first stage, the goal should not be to obtain the strongest overall model, but to verify whether the memory mechanism actually works.
 
-| Bileşen | Önerilen başlangıç |
+| Component | Recommended starting point |
 |---|---|
 | GPU | RTX 5090, 32 GB VRAM |
-| Base model | Qwen3-0.6B veya Qwen3-1.7B |
+| Base model | Qwen3-0.6B or Qwen3-1.7B |
 | Base model precision | BF16 |
 | Static LoRA rank | 32 |
 | Dynamic LoRA rank | 16, 32, 64, 128 |
-| Local context | 512 token |
-| Memory update interval | 256 token |
-| Training sequence | 4096–8192 token (belleğe göre) |
+| Local context | 512 tokens |
+| Memory update interval | 256 tokens |
+| Training sequence | 4096–8192 tokens (depending on memory) |
 | Framework | PyTorch + PEFT / custom dynamic linear layers |
 | Training objective | Distillation + next-token prediction |
 
-PEFT standart Static LoRA için kullanılabilir. Differentiable ve session bazlı Dynamic LoRA için custom PyTorch katmanları gerekebilir. Bu konfigürasyon ölçülmüş bir VRAM garantisi değil, deneysel başlangıç noktasıdır.
+PEFT can be used for standard Static LoRA, while custom PyTorch layers may be required for differentiable, session-scoped Dynamic LoRA. This configuration is an experimental starting point rather than a measured VRAM guarantee.
 
-### Deney aşamaları
+### Experimental Stages
 
-1. **Single-shot compression:** Tek bir token bloğunu context matrix'e dönüştürüp bilgi hatırlama doğruluğunu ölçmek.
-2. **Recurrent updates:** Aynı state'e ardışık token blokları yazmak ve eski bilginin korunmasını ölçmek.
-3. **Long-context extrapolation:** Eğitim uzunluğundan daha uzun konuşmalarda (ör. 32K, 100K) test etmek.
-4. **Performance:** Session belleği, peak VRAM, memory update latency, first-token latency ve tokens/s değerlerini ölçmek.
-5. **Ablation:** Fixed A vs. dynamic A/B, farklı rank, adapter placement ve local window boyutlarını karşılaştırmak.
+1. **Single-shot compression:** Convert a single token block into a context matrix and measure recall accuracy.
+2. **Recurrent updates:** Write sequential token blocks into the same state and measure retention of earlier facts.
+3. **Long-context extrapolation:** Evaluate on conversations longer than the training horizon (e.g., 32K, 100K).
+4. **Performance:** Measure session memory, peak VRAM, memory update latency, first-token latency, and tokens/s.
+5. **Ablation:** Compare Fixed A vs. Dynamic A/B, different ranks, adapter placement, and local window sizes.
 
-### Baseline'lar ve metrikler
+### Baselines and Metrics
 
-| Baseline | Açıklama |
+| Baseline | Description |
 |---|---|
-| Full context | Kalite referansı (modelin desteklediği uzunlukta) |
-| Sliding window | Yalnızca sabit boyutlu local context |
-| Context compaction | Eski token'ların metinsel özetle değiştirilmesi |
-| Latent memory | Sabit sayıda öğrenilmiş memory token / latent state |
-| Dynamic Context Matrix | Önerilen düşük rank'lı parametrik memory |
+| Full context | Quality reference (within the model's supported length) |
+| Sliding window | Fixed-size local context only |
+| Context compaction | Replacing older tokens with textual summaries |
+| Latent memory | Fixed number of learned memory tokens / latent state |
+| Dynamic Context Matrix | Proposed low-rank parametric memory |
 
-Ölçümler: exact-match recall, semantic recall, multi-hop reasoning, çelişkili bilgi güncelleme doğruluğu, uzun konuşmalarda kalite düşüşü, session başına bellek ve inference maliyeti. Mümkün olduğunda baseline'lar eşit bellek bütçesiyle de karşılaştırılmalıdır.
+Measurements: exact-match recall, semantic recall, multi-hop reasoning, accuracy under contradictory fact updates, quality degradation over long conversations, per-session memory, and inference cost. Whenever possible, baselines should also be compared under an equal memory budget.
 
-## 10. İlgili araştırmalar
+## 10. Related Work
 
-Bu önerinin literatürle önemli ölçüde kesiştiği düşünülmektedir. Yenilik iddiasında bulunmadan önce çalışmaların mimari ve eğitim yöntemleri ayrıntılı karşılaştırılmalıdır.
+This proposal is expected to overlap substantially with prior literature. Before claiming novelty, the architectures and training methods of these works should be compared in detail:
 
-- [Doc-to-LoRA — Sakana AI](https://pub.sakana.ai/doc-to-lora/): Context'i düşük rank'lı ağırlıklara dönüştürmek için hypernetwork yaklaşımı.
-- [Titans: Learning to Memorize at Test Time](https://arxiv.org/abs/2501.00663): Inference sırasında güncellenen neural memory yaklaşımı.
-- [End-to-End Test-Time Training](https://github.com/test-time-training/e2e): Context'i model ağırlıklarına işleyen test-time training yaklaşımı.
-- [Context as Low-Rank Weights: Bounded Parametric Dynamic Memory for Long-Context Modeling — PARADE](https://openreview.net/forum?id=ndegfU6uMP): Önerilen mimariye yakın görünen çalışma. Tam metni ve deneysel sonuçları henüz doğrulanmadığından ayrıntılı karşılaştırma yapılmamıştır.
+- [Doc-to-LoRA — Sakana AI](https://pub.sakana.ai/doc-to-lora/): Hypernetwork approach for converting context into low-rank weights.
+- [Titans: Learning to Memorize at Test Time](https://arxiv.org/abs/2501.00663): Neural memory approach updated during inference.
+- [End-to-End Test-Time Training](https://github.com/test-time-training/e2e): Test-time training approach that encodes context into model weights.
+- [Context as Low-Rank Weights: Bounded Parametric Dynamic Memory for Long-Context Modeling — PARADE](https://openreview.net/forum?id=ndegfU6uMP): Work that appears closely related to the proposed architecture. Since its full text and experimental results have not yet been verified, a detailed comparison has not yet been performed.
 
-## 11. Tartışılması gereken temel hipotez
+## 11. Core Hypothesis to Test
 
-Bir pretrained Transformer, uygun bir eğitim süreci ve öğrenilmiş Memory Writer ile, geçmiş konuşmanın kendisini değil, cevap üretmek ve akıl yürütmek için gerekli temsilini düşük rank'lı geçici ağırlıklarda taşıyabilir mi?
+With an appropriate training pipeline and a learned Memory Writer, can a pretrained Transformer carry not the past conversation itself, but the representations needed to answer and reason over it inside temporary low-rank weights?
 
-Bu yaklaşımın hedefi fiziksel context window'u mutlaka tamamen kaldırmak değil, toplam konuşma uzunluğundan bağımsız, sınırlı boyutlu bir working memory oluşturmaktır.
+The goal of this approach is not necessarily to eliminate the physical context window entirely, but to establish a bounded working memory independent of total conversation length.
 
-**Modelin zekâsı ve kalıcı ağırlıkları sabit kalır. Konuşma boyunca değişen tek şey geçici çalışma belleğidir.**
+**The model's intelligence and permanent weights stay fixed. The only thing that changes over a conversation is its temporary working memory.**
 
-Başarı kriteri, sabit session memory bütçesi altında mevcut context compaction ve diğer memory yöntemlerine göre daha iyi kalite/maliyet dengesi elde edebilmektir.
+The success criterion is achieving a better quality-to-cost trade-off than existing context compaction and memory methods under a fixed session memory budget.

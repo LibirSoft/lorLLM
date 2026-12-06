@@ -1,61 +1,63 @@
 # Dynamic Context Matrix (DCM)
 
-Transformer tabanlı LLM'lerde uzun konuşma geçmişini büyüyen bir KV cache yerine sabit boyutlu, konuşmaya özel dinamik düşük rank'lı ağırlık matrislerinde (`Dynamic LoRA`) saklamayı amaçlayan araştırma kodu.
+Research implementation for representing conversation history in Transformer-based LLMs as fixed-size, conversation-specific dynamic low-rank weight matrices (`Dynamic LoRA`) instead of a growing KV cache.
 
-Mimari tasarımın ayrıntıları için [dynamic-context-matrix.md](dynamic-context-matrix.md) dosyasına bakın.
+See [dynamic-context-matrix.md](dynamic-context-matrix.md) for the full architectural proposal.
 
-## Neden `Qwen/Qwen3-0.6B` (ve `Qwen/Qwen3-1.7B`)?
+## Why `Qwen/Qwen3-0.6B` (and `Qwen/Qwen3-1.7B`)?
 
-* **Saf yoğun (dense) Transformer mimarisi:** `Qwen3-0.6B` ve `Qwen3-1.7B` standart GQA + SwiGLU katmanları kullanır. (Hibrit linear-attention/DeltaNet state içeren `Qwen3.5` gibi modeller deney sonucunu karıştıracağı için başlangıçta saf KV-cache tabanlı `Qwen3` tercih edilmiştir.)
-* **Hızlı iterasyon + tek satırda ölçekleme:** Tüm mimari testleri `Qwen/Qwen3-0.6B` üzerinde saniyeler/dakikalar içinde doğrulayıp, yalnızca `--model-name Qwen/Qwen3-1.7B` parametresiyle üst modele geçebilirsiniz.
-* **Instruct + `enable_thinking=False`:** Teacher–Student distillation aşamasında öğretmenin soruları doğrudan yanıtlayabilmesi için Instruct sürümü, düşünme token'larını kapatarak (`enable_thinking=False`) kullanılır.
+* **Pure dense Transformer architecture:** `Qwen3-0.6B` and `Qwen3-1.7B` use standard GQA + SwiGLU layers. (Hybrid models with built-in linear-attention/DeltaNet recurrent states such as `Qwen3.5` would confound the KV-cache vs. Dynamic LoRA comparison, so pure KV-cache `Qwen3` provides a clean baseline.)
+* **Fast iteration + single-flag scaling:** Validate the mechanism on `Qwen/Qwen3-0.6B` in minutes, then scale up by passing `--model-name Qwen/Qwen3-1.7B`.
+* **Instruct + `enable_thinking=False`:** Uses the Instruct variant with thinking disabled (`enable_thinking=False`) so the full-context Teacher produces clean, direct target distributions during distillation.
 
-## Proje Yapısı
+## Repository Structure
 
 ```text
 lor/
-├── dynamic-context-matrix.md          # Araştırma önerisi
+├── dynamic-context-matrix.md          # Research proposal
 ├── pyproject.toml
 ├── requirements.txt
 ├── configs/
-│   ├── phase0_sanity.yaml             # Faz 0: Kapasite doğrulama konfigürasyonu
-│   └── phase1_singleshot.yaml         # Faz 1: Single-shot Memory Writer eğitimi
+│   ├── phase0_sanity.yaml             # Phase 0: Upper-bound capacity sanity check
+│   └── phase1_singleshot.yaml         # Phase 1: Single-shot Memory Writer training
 ├── src/dcm/
-│   ├── config.py                      # YAML <-> dataclass konfigürasyonları
-│   ├── dynamic_lora.py                # Static + Dynamic LoRA katmanı ve Memory State
+│   ├── config.py                      # YAML <-> dataclass configuration
+│   ├── dynamic_lora.py                # Static + Dynamic LoRA layers and Memory State
 │   ├── memory_writer.py               # Perceiver / Cross-Attention Memory Writer
-│   ├── model.py                       # DCMModel (Teacher/Student/Encoder sarmalayıcı)
+│   ├── model.py                       # DCMModel (Teacher/Student/Encoder wrapper)
 │   ├── losses.py                      # Top-k KL distillation + NTP loss
-│   └── data/synthetic.py              # Sıfır sızıntılı sentetik veri üreteci
+│   └── data/synthetic.py              # Zero-leakage synthetic dataset generator
 ├── scripts/
-│   ├── phase0_sanity.py               # Faz 0 üst sınır kapasite testi
-│   ├── train_phase1.py                # Faz 1 eğitim scripti
-│   └── eval_baselines.py              # Full Context vs Sliding Window vs DCM karşılaştırması
+│   ├── phase0_sanity.py               # Phase 0 capacity sanity check script
+│   ├── train_phase1.py                # Phase 1 training script
+│   └── eval_baselines.py              # Full Context vs Sliding Window vs DCM evaluation
 ├── notebooks/
-│   └── colab_g4_quickstart.ipynb      # Colab G4 (RTX PRO 6000) hızlı başlangıç
+│   └── colab_g4_quickstart.ipynb      # Colab G4 (RTX PRO 6000) quickstart notebook
 └── tests/
-    └── test_synthetic_data.py         # Saf Python birim testleri
+    └── test_synthetic_data.py         # Pure-Python unit tests
 ```
 
-## Colab G4 (RTX PRO 6000) Üzerinde Çalıştırma
+## Running on Colab G4 (RTX PRO 6000)
 
-1. Kodu Colab'a yükleyin (veya Drive/GitHub üzerinden çekin) ve runtime'ı **G4 GPU** seçin.
-2. Bağımlılıkları kurun:
+1. Open [notebooks/colab_g4_quickstart.ipynb](notebooks/colab_g4_quickstart.ipynb) in Google Colab and select **G4 GPU** (or A100/L4) as the runtime.
+2. Or clone and install manually:
    ```bash
+   git clone https://github.com/LibirSoft/lorLLM.git
+   cd lorLLM
    pip install -r requirements.txt
    pip install -e . --no-deps
    ```
-3. **Faz 0 — Kapasite doğrulama (Memory Writer olmadan):**
+3. **Phase 0 — Capacity sanity check (no Memory Writer):**
    ```bash
    python3 scripts/phase0_sanity.py --config configs/phase0_sanity.yaml
    ```
-4. **Faz 1 — Single-Shot Memory Writer + Static LoRA eğitimi:**
+4. **Phase 1 — Single-Shot Memory Writer + Static LoRA training:**
    ```bash
    python3 scripts/train_phase1.py --config configs/phase1_singleshot.yaml
    ```
-5. **Baseline karşılaştırması (`test` split):**
+5. **Baseline comparison (`test` split):**
    ```bash
    python3 scripts/eval_baselines.py --config configs/phase1_singleshot.yaml --checkpoint runs/phase1/best.pt
    ```
 
-`Qwen/Qwen3-1.7B` ile çalıştırmak için herhangi bir komuta `--model-name Qwen/Qwen3-1.7B` eklemeniz yeterlidir.
+To run any script with `Qwen/Qwen3-1.7B`, pass `--model-name Qwen/Qwen3-1.7B`.
