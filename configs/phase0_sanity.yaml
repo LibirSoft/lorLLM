@@ -1,0 +1,29 @@
+# Phase 0: Upper-Bound Capacity Sanity Check (no Memory Writer)
+# Verifies whether a dynamic low-rank branch on Qwen3 can memorize and recall
+# unseen facts from a single chunk when optimized directly.
+
+model:
+  model_name: "Qwen/Qwen3-0.6B"
+  dtype: "bfloat16"
+  enable_thinking: false
+
+lora:
+  target_modules:
+    - "mlp.down_proj"
+  layer_indices: null
+  static_rank: 32
+  static_alpha: 32.0
+  dynamic_rank: 32
+  dynamic_alpha: 32.0
+  dynamic_mode: "fixed_a"
+
+data:
+  num_facts: 5
+  distractor_sentences: 6
+  seed: 42
+
+phase0:
+  steps: 100
+  lr: 0.05
+  weight_decay: 0.0
+  max_new_tokens: 32

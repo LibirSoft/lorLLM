@@ -1,0 +1,315 @@
+"""Differentiable Static + Dynamic LoRA linear layers and session memory state."""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+from dataclasses import dataclass
+import math
+import re
+from typing import Iterator, Optional
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+from dcm.config import LoRAConfig
+
+
+_LAYER_IDX_RE = re.compile(r"\.layers\.(\d+)\.")
+
+
+@dataclass(frozen=True)
+class TargetModuleSpec:
+    """Metadata describing a wrapped linear projection in the base LLM."""
+
+    name: str
+    layer_idx: int
+    suffix: str
+    in_features: int
+    out_features: int
+
+
+@dataclass
+class DynamicLayerState:
+    """Per-layer session memory tensors for a batch of conversations."""
+
+    B: torch.Tensor  # (batch, out_features, dynamic_rank)
+    A: Optional[torch.Tensor] = None  # (batch, dynamic_rank, in_features)
+
+
+class DynamicMemoryState:
+    """Mutable per-session Dynamic Context Matrix state across target layers."""
+
+    def __init__(self, layers: Optional[dict[str, DynamicLayerState]] = None) -> None:
+        self.layers: dict[str, DynamicLayerState] = layers or {}
+
+    @property
+    def num_layers(self) -> int:
+        return len(self.layers)
+
+    def memory_bytes(self) -> int:
+        total = 0
+        for state in self.layers.values():
+            total += state.B.numel() * state.B.element_size()
+            if state.A is not None:
+                total += state.A.numel() * state.A.element_size()
+        return total
+
+    def memory_mib(self) -> float:
+        return self.memory_bytes() / (1024.0 * 1024.0)
+
+    def detach(self) -> "DynamicMemoryState":
+        return DynamicMemoryState(
+            {
+                name: DynamicLayerState(
+                    B=st.B.detach(),
+                    A=st.A.detach() if st.A is not None else None,
+                )
+                for name, st in self.layers.items()
+            }
+        )
+
+    def to(
+        self,
+        device: Optional[torch.device] = None,
+        dtype: Optional[torch.dtype] = None,
+    ) -> "DynamicMemoryState":
+        return DynamicMemoryState(
+            {
+                name: DynamicLayerState(
+                    B=st.B.to(device=device, dtype=dtype),
+                    A=st.A.to(device=device, dtype=dtype)
+                    if st.A is not None
+                    else None,
+                )
+                for name, st in self.layers.items()
+            }
+        )
+
+    def mean_b_norm(self) -> float:
+        if not self.layers:
+            return 0.0
+        norms = [
+            st.B.detach().float().norm(dim=(-2, -1)).mean().item()
+            for st in self.layers.values()
+        ]
+        return sum(norms) / len(norms)
+
+
+class DynamicLoRAManager:
+    """Controls active execution mode (base/teacher vs. student with memory)."""
+
+    def __init__(self) -> None:
+        self.mode: str = "student"  # "base" or "student"
+        self.memory: Optional[DynamicMemoryState] = None
+        self.enable_static: bool = True
+
+    @contextmanager
+    def base_only(self) -> Iterator[None]:
+        """Temporarily disable both Static and Dynamic LoRA branches."""
+        prev_mode = self.mode
+        prev_memory = self.memory
+        prev_static = self.enable_static
+        self.mode = "base"
+        self.memory = None
+        self.enable_static = False
+        try:
+            yield
+        finally:
+            self.mode = prev_mode
+            self.memory = prev_memory
+            self.enable_static = prev_static
+
+    @contextmanager
+    def with_memory(
+        self,
+        memory: Optional[DynamicMemoryState],
+        enable_static: bool = True,
+    ) -> Iterator[None]:
+        """Temporarily activate student mode with the supplied DynamicMemoryState."""
+        prev_mode = self.mode
+        prev_memory = self.memory
+        prev_static = self.enable_static
+        self.mode = "student"
+        self.memory = memory
+        self.enable_static = enable_static
+        try:
+            yield
+        finally:
+            self.mode = prev_mode
+            self.memory = prev_memory
+            self.enable_static = prev_static
+
+
+class DynamicLoRALinear(nn.Module):
+    """Linear wrapper computing W_base x + static LoRA(x) + dynamic LoRA(x)."""
+
+    def __init__(
+        self,
+        base_layer: nn.Linear,
+        module_name: str,
+        lora_cfg: LoRAConfig,
+        manager: DynamicLoRAManager,
+    ) -> None:
+        super().__init__()
+        if lora_cfg.dynamic_mode not in {"fixed_a", "dynamic_ab"}:
+            raise ValueError(f"Unsupported dynamic_mode: {lora_cfg.dynamic_mode!r}")
+
+        self.base_layer = base_layer
+        for param in self.base_layer.parameters():
+            param.requires_grad_(False)
+
+        self.module_name = module_name
+        self.in_features = base_layer.in_features
+        self.out_features = base_layer.out_features
+        self.static_rank = lora_cfg.static_rank
+        self.dynamic_rank = lora_cfg.dynamic_rank
+        self.dynamic_mode = lora_cfg.dynamic_mode
+        self.manager = manager
+
+        self.static_scale = (
+            float(lora_cfg.static_alpha) / self.static_rank
+            if self.static_rank > 0
+            else 0.0
+        )
+        self.dynamic_scale = float(lora_cfg.dynamic_alpha) / self.dynamic_rank
+
+        if self.static_rank > 0:
+            self.static_A = nn.Parameter(
+                torch.empty(self.static_rank, self.in_features, dtype=torch.float32)
+            )
+            self.static_B = nn.Parameter(
+                torch.zeros(self.out_features, self.static_rank, dtype=torch.float32)
+            )
+            nn.init.kaiming_uniform_(self.static_A, a=math.sqrt(5))
+        else:
+            self.register_parameter("static_A", None)
+            self.register_parameter("static_B", None)
+
+        if self.dynamic_mode == "fixed_a":
+            self.dynamic_A_fixed = nn.Parameter(
+                torch.empty(self.dynamic_rank, self.in_features, dtype=torch.float32)
+            )
+            nn.init.kaiming_uniform_(self.dynamic_A_fixed, a=math.sqrt(5))
+        else:
+            self.register_parameter("dynamic_A_fixed", None)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        out = self.base_layer(x)
+        if self.manager.mode == "base":
+            return out
+
+        if self.manager.enable_static and self.static_rank > 0:
+            static_h = F.linear(x, self.static_A.to(dtype=x.dtype))
+            static_out = F.linear(static_h, self.static_B.to(dtype=x.dtype))
+            out = out + self.static_scale * static_out
+
+        memory = self.manager.memory
+        if memory is not None and self.module_name in memory.layers:
+            layer_state = memory.layers[self.module_name]
+            B_t = layer_state.B.to(device=x.device, dtype=x.dtype)
+            if x.dim() == 2:
+                x_seq = x.unsqueeze(1)
+                squeeze_out = True
+            else:
+                x_seq = x
+                squeeze_out = False
+
+            batch_size = x_seq.shape[0]
+            if B_t.shape[0] == 1 and batch_size > 1:
+                B_t = B_t.expand(batch_size, -1, -1)
+
+            if self.dynamic_mode == "fixed_a":
+                h = F.linear(x_seq, self.dynamic_A_fixed.to(dtype=x.dtype))
+            else:
+                if layer_state.A is None:
+                    raise ValueError(
+                        f"DynamicMemoryState missing A matrix for {self.module_name}"
+                    )
+                A_t = layer_state.A.to(device=x.device, dtype=x.dtype)
+                if A_t.shape[0] == 1 and batch_size > 1:
+                    A_t = A_t.expand(batch_size, -1, -1)
+                h = torch.einsum("bti,bri->btr", x_seq, A_t)
+
+            dyn_out = torch.einsum("btr,bor->bto", h, B_t)
+            if squeeze_out:
+                dyn_out = dyn_out.squeeze(1)
+            out = out + self.dynamic_scale * dyn_out
+
+        return out
+
+
+def _extract_layer_idx(module_name: str) -> int:
+    match = _LAYER_IDX_RE.search(module_name)
+    if match:
+        return int(match.group(1))
+    return -1
+
+
+def _match_suffix(module_name: str, suffixes: list[str]) -> Optional[str]:
+    for sfx in suffixes:
+        if module_name == sfx or module_name.endswith(f".{sfx}"):
+            return sfx
+    return None
+
+
+def _get_parent_and_child(root: nn.Module, dotted_name: str) -> tuple[nn.Module, str]:
+    parts = dotted_name.split(".")
+    parent = root
+    for part in parts[:-1]:
+        parent = getattr(parent, part)
+    return parent, parts[-1]
+
+
+def inject_dynamic_lora(
+    model: nn.Module, lora_cfg: LoRAConfig
+) -> tuple[DynamicLoRAManager, list[TargetModuleSpec]]:
+    """Freeze base model weights and replace target nn.Linear layers with DynamicLoRALinear."""
+    for param in model.parameters():
+        param.requires_grad_(False)
+
+    manager = DynamicLoRAManager()
+    specs: list[TargetModuleSpec] = []
+    allowed_layers = (
+        set(lora_cfg.layer_indices) if lora_cfg.layer_indices is not None else None
+    )
+
+    candidates = list(model.named_modules())
+    for name, module in candidates:
+        if not isinstance(module, nn.Linear):
+            continue
+        matched_suffix = _match_suffix(name, lora_cfg.target_modules)
+        if matched_suffix is None:
+            continue
+        layer_idx = _extract_layer_idx(name)
+        if allowed_layers is not None and layer_idx not in allowed_layers:
+            continue
+
+        wrapped = DynamicLoRALinear(
+            base_layer=module,
+            module_name=name,
+            lora_cfg=lora_cfg,
+            manager=manager,
+        )
+        # Keep newly created trainable parameters on the same device as the wrapped layer.
+        wrapped.to(device=module.weight.device)
+        parent, child_name = _get_parent_and_child(model, name)
+        setattr(parent, child_name, wrapped)
+
+        specs.append(
+            TargetModuleSpec(
+                name=name,
+                layer_idx=layer_idx,
+                suffix=matched_suffix,
+                in_features=module.in_features,
+                out_features=module.out_features,
+            )
+        )
+
+    if not specs:
+        raise ValueError(
+            f"No nn.Linear layers matched target_modules={lora_cfg.target_modules!r}"
+        )
+
+    specs.sort(key=lambda s: (s.layer_idx, s.name))
+    return manager, specs

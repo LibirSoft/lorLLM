@@ -1,0 +1,54 @@
+# Phase 1: Single-Shot Memory Writer + Static LoRA Distillation
+
+model:
+  model_name: "Qwen/Qwen3-0.6B"
+  dtype: "bfloat16"
+  enable_thinking: false
+
+lora:
+  target_modules:
+    - "mlp.down_proj"
+  layer_indices: null
+  static_rank: 32
+  static_alpha: 32.0
+  dynamic_rank: 16
+  dynamic_alpha: 16.0
+  dynamic_mode: "fixed_a"
+
+writer:
+  writer_dim: 512
+  num_heads: 8
+  num_layers: 2
+  dropout: 0.0
+  init_scale: 0.02
+  gate_init_bias: 2.0
+  max_memory_norm: null
+
+data:
+  train_samples: 4000
+  val_samples: 200
+  test_samples: 300
+  facts_per_chunk: 5
+  distractor_sentences: 6
+  max_chunk_tokens: 512
+  max_query_tokens: 192
+  max_teacher_tokens: 704
+  seed: 42
+
+train:
+  output_dir: "runs/phase1"
+  batch_size: 8
+  grad_accum_steps: 2
+  lr: 0.0003
+  weight_decay: 0.01
+  warmup_steps: 100
+  max_steps: 1000
+  eval_every: 100
+  log_every: 20
+  grad_clip: 1.0
+  lambda_kd: 1.0
+  lambda_lm: 1.0
+  kd_temperature: 1.0
+  kd_top_k: 256
+  max_new_tokens: 32
+  seed: 42

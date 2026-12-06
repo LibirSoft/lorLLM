@@ -1,0 +1,130 @@
+"""Typed experiment configuration dataclasses and YAML serialization."""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Optional
+
+
+@dataclass
+class ModelConfig:
+    model_name: str = "Qwen/Qwen3-0.6B"
+    dtype: str = "bfloat16"
+    enable_thinking: bool = False
+
+
+@dataclass
+class LoRAConfig:
+    target_modules: list[str] = field(default_factory=lambda: ["mlp.down_proj"])
+    layer_indices: Optional[list[int]] = None
+    static_rank: int = 32
+    static_alpha: float = 32.0
+    dynamic_rank: int = 16
+    dynamic_alpha: float = 16.0
+    dynamic_mode: str = "fixed_a"  # "fixed_a" or "dynamic_ab"
+
+
+@dataclass
+class WriterConfig:
+    writer_dim: int = 512
+    num_heads: int = 8
+    num_layers: int = 2
+    dropout: float = 0.0
+    init_scale: float = 0.02
+    gate_init_bias: float = 2.0
+    max_memory_norm: Optional[float] = None
+
+
+@dataclass
+class DataConfig:
+    train_samples: int = 4000
+    val_samples: int = 200
+    test_samples: int = 300
+    facts_per_chunk: int = 5
+    num_facts: int = 5
+    distractor_sentences: int = 6
+    max_chunk_tokens: int = 512
+    max_query_tokens: int = 192
+    max_teacher_tokens: int = 704
+    seed: int = 42
+
+
+@dataclass
+class TrainConfig:
+    output_dir: str = "runs/phase1"
+    batch_size: int = 8
+    grad_accum_steps: int = 2
+    lr: float = 3e-4
+    weight_decay: float = 0.01
+    warmup_steps: int = 100
+    max_steps: int = 1000
+    eval_every: int = 100
+    log_every: int = 20
+    grad_clip: float = 1.0
+    lambda_kd: float = 1.0
+    lambda_lm: float = 1.0
+    kd_temperature: float = 1.0
+    kd_top_k: Optional[int] = 256
+    max_new_tokens: int = 32
+    seed: int = 42
+
+
+@dataclass
+class Phase0Config:
+    steps: int = 100
+    lr: float = 0.05
+    weight_decay: float = 0.0
+    max_new_tokens: int = 32
+
+
+@dataclass
+class ExperimentConfig:
+    model: ModelConfig = field(default_factory=ModelConfig)
+    lora: LoRAConfig = field(default_factory=LoRAConfig)
+    writer: WriterConfig = field(default_factory=WriterConfig)
+    data: DataConfig = field(default_factory=DataConfig)
+    train: TrainConfig = field(default_factory=TrainConfig)
+    phase0: Phase0Config = field(default_factory=Phase0Config)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def _merge_dataclass(cls: type, raw: Optional[dict[str, Any]]):
+    if not raw:
+        return cls()
+    valid_fields = {f_name for f_name in cls.__dataclass_fields__}
+    filtered = {k: v for k, v in raw.items() if k in valid_fields}
+    return cls(**filtered)
+
+
+def config_from_dict(raw: dict[str, Any]) -> ExperimentConfig:
+    """Build an ExperimentConfig from a raw dictionary."""
+    return ExperimentConfig(
+        model=_merge_dataclass(ModelConfig, raw.get("model")),
+        lora=_merge_dataclass(LoRAConfig, raw.get("lora")),
+        writer=_merge_dataclass(WriterConfig, raw.get("writer")),
+        data=_merge_dataclass(DataConfig, raw.get("data")),
+        train=_merge_dataclass(TrainConfig, raw.get("train")),
+        phase0=_merge_dataclass(Phase0Config, raw.get("phase0")),
+    )
+
+
+def load_config(path: str | Path) -> ExperimentConfig:
+    """Load an ExperimentConfig from a YAML file."""
+    import yaml
+
+    raw = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    return config_from_dict(raw)
+
+
+def save_config(cfg: ExperimentConfig, path: str | Path) -> None:
+    """Save an ExperimentConfig to a YAML file."""
+    import yaml
+
+    out_path = Path(path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(
+        yaml.safe_dump(cfg.to_dict(), sort_keys=False), encoding="utf-8"
+    )

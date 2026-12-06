@@ -1,0 +1,234 @@
+"""Top-level DCMModel wrapping a frozen LLM, Dynamic LoRA, and Memory Writer."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Optional
+
+import torch
+import torch.nn as nn
+from transformers import AutoModelForCausalLM, AutoTokenizer
+
+from dcm.config import ExperimentConfig, ModelConfig
+from dcm.dynamic_lora import (
+    DynamicLoRALinear,
+    DynamicMemoryState,
+    inject_dynamic_lora,
+)
+from dcm.memory_writer import PerceiverMemoryWriter
+
+
+_DTYPE_MAP = {
+    "bfloat16": torch.bfloat16,
+    "bf16": torch.bfloat16,
+    "float16": torch.float16,
+    "fp16": torch.float16,
+    "float32": torch.float32,
+    "fp32": torch.float32,
+}
+
+
+def resolve_torch_dtype(dtype_name: str, device: torch.device) -> torch.dtype:
+    dtype = _DTYPE_MAP.get(dtype_name.lower())
+    if dtype is None:
+        raise ValueError(f"Unsupported dtype: {dtype_name!r}")
+    if device.type == "cpu" and dtype in {torch.bfloat16, torch.float16}:
+        return torch.float32
+    return dtype
+
+
+def load_base_model_and_tokenizer(
+    model_cfg: ModelConfig, device: torch.device
+) -> tuple[AutoModelForCausalLM, Any]:
+    """Load the base HuggingFace CausalLM and tokenizer onto the target device."""
+    torch_dtype = resolve_torch_dtype(model_cfg.dtype, device)
+    tokenizer = AutoTokenizer.from_pretrained(model_cfg.model_name)
+    if tokenizer.pad_token is None:
+        tokenizer.pad_token = tokenizer.eos_token
+    tokenizer.padding_side = "right"
+
+    base_model = AutoModelForCausalLM.from_pretrained(
+        model_cfg.model_name,
+        torch_dtype=torch_dtype,
+    )
+    base_model.to(device)
+    base_model.eval()
+    return base_model, tokenizer
+
+
+class DCMModel(nn.Module):
+    """Combines frozen base LLM, Static LoRA, Dynamic LoRA, and PerceiverMemoryWriter."""
+
+    def __init__(self, base_model: nn.Module, cfg: ExperimentConfig) -> None:
+        super().__init__()
+        self.cfg = cfg
+        self.base_model = base_model
+        self.manager, self.target_specs = inject_dynamic_lora(base_model, cfg.lora)
+
+        hidden_size = int(base_model.config.hidden_size)
+        num_model_layers = int(base_model.config.num_hidden_layers)
+        self.writer = PerceiverMemoryWriter(
+            hidden_size=hidden_size,
+            num_model_layers=num_model_layers,
+            target_specs=self.target_specs,
+            dynamic_rank=cfg.lora.dynamic_rank,
+            dynamic_mode=cfg.lora.dynamic_mode,
+            writer_cfg=cfg.writer,
+        )
+        device = next(base_model.parameters()).device
+        self.writer.to(device=device, dtype=torch.float32)
+
+    @property
+    def device(self) -> torch.device:
+        return next(self.writer.parameters()).device
+
+    def trainable_parameters(self, include_writer: bool = True) -> list[nn.Parameter]:
+        params: list[nn.Parameter] = []
+        for module in self.base_model.modules():
+            if isinstance(module, DynamicLoRALinear):
+                for p in (module.static_A, module.static_B, module.dynamic_A_fixed):
+                    if p is not None and p.requires_grad:
+                        params.append(p)
+        if include_writer:
+            for p in self.writer.parameters():
+                if p.requires_grad:
+                    params.append(p)
+        return params
+
+    def encode_chunk_hidden_states(
+        self,
+        chunk_input_ids: torch.Tensor,
+        chunk_attention_mask: torch.Tensor,
+    ) -> tuple[torch.Tensor, ...]:
+        """Run frozen base model (without LoRA) to extract per-layer chunk representations."""
+        with torch.no_grad(), self.manager.base_only():
+            outputs = self.base_model(
+                input_ids=chunk_input_ids,
+                attention_mask=chunk_attention_mask,
+                output_hidden_states=True,
+                use_cache=False,
+            )
+        return outputs.hidden_states
+
+    def write_memory(
+        self,
+        chunk_input_ids: torch.Tensor,
+        chunk_attention_mask: torch.Tensor,
+        prev_memory: Optional[DynamicMemoryState] = None,
+    ) -> DynamicMemoryState:
+        """Encode a context chunk and return updated DynamicMemoryState."""
+        hidden_states = self.encode_chunk_hidden_states(
+            chunk_input_ids, chunk_attention_mask
+        )
+        return self.writer(hidden_states, chunk_attention_mask, prev_memory=prev_memory)
+
+    def forward_teacher(
+        self,
+        full_input_ids: torch.Tensor,
+        full_attention_mask: torch.Tensor,
+    ) -> torch.Tensor:
+        """Compute frozen Teacher logits on full context (both Static and Dynamic LoRA off)."""
+        with torch.no_grad(), self.manager.base_only():
+            outputs = self.base_model(
+                input_ids=full_input_ids,
+                attention_mask=full_attention_mask,
+                use_cache=False,
+            )
+        return outputs.logits
+
+    def forward_student(
+        self,
+        query_input_ids: torch.Tensor,
+        query_attention_mask: torch.Tensor,
+        memory: Optional[DynamicMemoryState],
+        enable_static: bool = True,
+    ) -> torch.Tensor:
+        """Compute Student logits on local query using Static LoRA and Dynamic Memory."""
+        with self.manager.with_memory(memory, enable_static=enable_static):
+            outputs = self.base_model(
+                input_ids=query_input_ids,
+                attention_mask=query_attention_mask,
+                use_cache=False,
+            )
+        return outputs.logits
+
+    @torch.no_grad()
+    def generate_with_memory(
+        self,
+        prompt_input_ids: torch.Tensor,
+        prompt_attention_mask: torch.Tensor,
+        memory: Optional[DynamicMemoryState],
+        max_new_tokens: int = 32,
+        enable_static: bool = True,
+        eos_token_id: Optional[int] = None,
+        pad_token_id: Optional[int] = None,
+    ) -> torch.Tensor:
+        """Greedy-generate answer tokens while holding DynamicMemoryState fixed."""
+        if memory is None and not enable_static:
+            ctx = self.manager.base_only()
+        else:
+            ctx = self.manager.with_memory(memory, enable_static=enable_static)
+
+        with ctx:
+            generated = self.base_model.generate(
+                input_ids=prompt_input_ids,
+                attention_mask=prompt_attention_mask,
+                max_new_tokens=max_new_tokens,
+                do_sample=False,
+                use_cache=True,
+                eos_token_id=eos_token_id,
+                pad_token_id=pad_token_id,
+            )
+        return generated[:, prompt_input_ids.shape[1] :]
+
+    def adapter_state_dict(self) -> dict[str, dict[str, torch.Tensor]]:
+        state: dict[str, dict[str, torch.Tensor]] = {}
+        for module in self.base_model.modules():
+            if isinstance(module, DynamicLoRALinear):
+                layer_sd: dict[str, torch.Tensor] = {}
+                if module.static_A is not None:
+                    layer_sd["static_A"] = module.static_A.detach().cpu()
+                if module.static_B is not None:
+                    layer_sd["static_B"] = module.static_B.detach().cpu()
+                if module.dynamic_A_fixed is not None:
+                    layer_sd["dynamic_A_fixed"] = module.dynamic_A_fixed.detach().cpu()
+                state[module.module_name] = layer_sd
+        return state
+
+    def load_adapter_state_dict(
+        self, state: dict[str, dict[str, torch.Tensor]]
+    ) -> None:
+        for module in self.base_model.modules():
+            if isinstance(module, DynamicLoRALinear) and module.module_name in state:
+                layer_sd = state[module.module_name]
+                if module.static_A is not None and "static_A" in layer_sd:
+                    module.static_A.data.copy_(layer_sd["static_A"].to(self.device))
+                if module.static_B is not None and "static_B" in layer_sd:
+                    module.static_B.data.copy_(layer_sd["static_B"].to(self.device))
+                if (
+                    module.dynamic_A_fixed is not None
+                    and "dynamic_A_fixed" in layer_sd
+                ):
+                    module.dynamic_A_fixed.data.copy_(
+                        layer_sd["dynamic_A_fixed"].to(self.device)
+                    )
+
+    def save_checkpoint(
+        self, path: str | Path, extra: Optional[dict[str, Any]] = None
+    ) -> None:
+        out_path = Path(path)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        payload: dict[str, Any] = {
+            "config": self.cfg.to_dict(),
+            "writer": self.writer.state_dict(),
+            "adapters": self.adapter_state_dict(),
+        }
+        if extra:
+            payload["extra"] = extra
+        torch.save(payload, out_path)
+
+    def load_checkpoint(self, path: str | Path) -> dict[str, Any]:
+        payload = torch.load(path, map_location=self.device, weights_only=False)
+        self.writer.load_state_dict(payload["writer"])
+        self.load_adapter_state_dict(payload["adapters"])
+        return payload.get("extra", {})

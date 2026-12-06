@@ -1,0 +1,78 @@
+"""Distillation (KL) + Next-Token Prediction losses for Teacher-Student training."""
+
+from __future__ import annotations
+
+from typing import Optional
+
+import torch
+import torch.nn.functional as F
+
+
+def compute_distillation_and_lm_loss(
+    student_logits: torch.Tensor,
+    teacher_logits: Optional[torch.Tensor],
+    student_labels: torch.Tensor,
+    teacher_labels: Optional[torch.Tensor],
+    lambda_kd: float = 1.0,
+    lambda_lm: float = 1.0,
+    temperature: float = 1.0,
+    top_k: Optional[int] = 256,
+) -> tuple[torch.Tensor, dict[str, float]]:
+    """Compute combined top-k KL distillation and cross-entropy loss on answer tokens."""
+    s_shift_logits = student_logits[:, :-1, :]
+    s_shift_labels = student_labels[:, 1:]
+    s_mask = s_shift_labels != -100
+
+    s_valid = s_shift_logits[s_mask]
+    target_ids = s_shift_labels[s_mask]
+
+    if s_valid.shape[0] == 0:
+        raise ValueError("Student batch contains zero valid target tokens.")
+
+    lm_loss = F.cross_entropy(s_valid.float(), target_ids)
+
+    if teacher_logits is not None and teacher_labels is not None and lambda_kd > 0.0:
+        t_shift_logits = teacher_logits[:, :-1, :]
+        t_shift_labels = teacher_labels[:, 1:]
+        t_mask = t_shift_labels != -100
+        t_valid = t_shift_logits[t_mask]
+        t_targets = t_shift_labels[t_mask]
+
+        if s_valid.shape[0] != t_valid.shape[0]:
+            raise ValueError(
+                f"Teacher/Student valid answer token mismatch: "
+                f"student={s_valid.shape[0]} vs teacher={t_valid.shape[0]}"
+            )
+        if not torch.equal(target_ids, t_targets):
+            raise ValueError("Teacher/Student target token IDs are not aligned.")
+
+        temp = float(temperature)
+        t_float = t_valid.detach().float()
+        s_float = s_valid.float()
+        if top_k is not None and 0 < top_k < t_float.shape[-1]:
+            t_top, top_idx = torch.topk(t_float, k=top_k, dim=-1)
+            s_top = torch.gather(s_float, dim=-1, index=top_idx)
+            kd_loss = F.kl_div(
+                F.log_softmax(s_top / temp, dim=-1),
+                F.softmax(t_top / temp, dim=-1),
+                reduction="batchmean",
+            ) * (temp * temp)
+        else:
+            kd_loss = F.kl_div(
+                F.log_softmax(s_float / temp, dim=-1),
+                F.softmax(t_float / temp, dim=-1),
+                reduction="batchmean",
+            ) * (temp * temp)
+    else:
+        kd_loss = s_valid.new_zeros((), dtype=torch.float32)
+
+    total_loss = lambda_kd * kd_loss + lambda_lm * lm_loss
+    token_acc = (s_valid.argmax(dim=-1) == target_ids).float().mean().item()
+
+    metrics = {
+        "loss": float(total_loss.detach().item()),
+        "kd_loss": float(kd_loss.detach().item()),
+        "lm_loss": float(lm_loss.detach().item()),
+        "token_acc": float(token_acc),
+    }
+    return total_loss, metrics
