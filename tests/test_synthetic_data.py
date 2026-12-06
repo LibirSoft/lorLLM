@@ -148,6 +148,7 @@ class TestConfig(unittest.TestCase):
             "phase1_singleshot.yaml",
             "phase1_v2_easy.yaml",
             "phase1_v2_hard.yaml",
+            "phase1_v3_direct_kv.yaml",
         )
         for name in config_names:
             self.assertTrue((REPO_ROOT / "configs" / name).is_file(), name)
@@ -159,6 +160,7 @@ class TestConfig(unittest.TestCase):
         cfg1 = load_config(REPO_ROOT / "configs" / "phase1_singleshot.yaml")
         cfg2a = load_config(REPO_ROOT / "configs" / "phase1_v2_easy.yaml")
         cfg2b = load_config(REPO_ROOT / "configs" / "phase1_v2_hard.yaml")
+        cfg3 = load_config(REPO_ROOT / "configs" / "phase1_v3_direct_kv.yaml")
 
         self.assertEqual(cfg0.model.model_name, "Qwen/Qwen3-0.6B")
         self.assertEqual(cfg1.lora.target_modules, ["mlp.down_proj"])
@@ -174,6 +176,12 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(cfg2b.data.questions_per_chunk, 4)
         self.assertTrue(cfg2b.data.streaming_train)
         self.assertEqual(cfg2b.train.init_from, "runs/phase1_v2_easy/best.pt")
+
+        self.assertEqual(cfg3.writer.writer_type, "direct_kv")
+        self.assertEqual(cfg3.lora.static_rank, 0)
+        self.assertEqual(cfg3.lora.dynamic_rank, 32)
+        self.assertEqual(cfg3.lora.dynamic_mode, "dynamic_ab")
+        self.assertEqual(cfg3.lora.target_modules, ["self_attn.v_proj"])
 
 
 if __name__ == "__main__":

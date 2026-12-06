@@ -20,19 +20,20 @@ lor/
 ├── configs/
 │   ├── phase0_sanity.yaml             # Phase 0: Upper-bound capacity sanity check
 │   ├── phase1_singleshot.yaml         # Phase 1 v1 baseline (fixed_a, single-QA)
-│   ├── phase1_v2_easy.yaml            # Phase 1 v2a: Curriculum Easy (dynamic_ab, v_proj+down_proj, streaming multi-QA)
-│   └── phase1_v2_hard.yaml            # Phase 1 v2b: Curriculum Full (warm-start on key_value/fact_update/multi_hop)
+│   ├── phase1_v2_easy.yaml            # Phase 1 v2a: Perceiver writer + Static LoRA (easy)
+│   ├── phase1_v2_hard.yaml            # Phase 1 v2b: Perceiver writer on full multi-task data
+│   └── phase1_v3_direct_kv.yaml       # Phase 1 v3 (Primary): DirectKVMemoryWriter + static_rank=0
 ├── src/dcm/
 │   ├── config.py                      # YAML <-> dataclass configuration
 │   ├── dynamic_lora.py                # Static + Dynamic LoRA layers and Memory State
-│   ├── memory_writer.py               # Perceiver / Cross-Attention Memory Writer
+│   ├── memory_writer.py               # PerceiverMemoryWriter & DirectKVMemoryWriter
 │   ├── model.py                       # DCMModel (Teacher/Student/Encoder wrapper)
 │   ├── losses.py                      # Top-k KL distillation + NTP loss
 │   └── data/synthetic.py              # Zero-leakage streaming multi-QA dataset generator
 ├── scripts/
 │   ├── phase0_sanity.py               # Phase 0 capacity sanity check script
-│   ├── train_phase1.py                # Phase 1 training script (supports streaming & warm-start)
-│   └── eval_baselines.py              # Full Context vs Sliding Window vs DCM evaluation
+│   ├── train_phase1.py                # Phase 1 training script (includes Swapped-Memory control)
+│   └── eval_baselines.py              # Full Context vs Sliding Window vs Swapped vs DCM evaluation
 ├── notebooks/
 │   └── colab_g4_quickstart.ipynb      # Colab G4 (RTX PRO 6000) quickstart notebook
 └── tests/
@@ -53,15 +54,11 @@ lor/
    ```bash
    python3 scripts/phase0_sanity.py --config configs/phase0_sanity.yaml
    ```
-4. **Phase 1 v2a — Curriculum Easy (unseen-entity generalization with streaming Multi-QA):**
+4. **Phase 1 v3 (Primary) — Zero-Shortcut `DirectKVMemoryWriter` (`static_rank=0`):**
    ```bash
-   python3 scripts/train_phase1.py --config configs/phase1_v2_easy.yaml
-   python3 scripts/eval_baselines.py --config configs/phase1_v2_easy.yaml --checkpoint runs/phase1_v2_easy/best.pt
+   python3 scripts/train_phase1.py --config configs/phase1_v3_direct_kv.yaml
+   python3 scripts/eval_baselines.py --config configs/phase1_v3_direct_kv.yaml --checkpoint runs/phase1_v3_direct_kv/best.pt
    ```
-5. **Phase 1 v2b — Curriculum Full (warm-started on `key_value`, `fact_update`, `multi_hop`):**
-   ```bash
-   python3 scripts/train_phase1.py --config configs/phase1_v2_hard.yaml
-   python3 scripts/eval_baselines.py --config configs/phase1_v2_hard.yaml --checkpoint runs/phase1_v2_hard/best.pt
-   ```
+   True parametric memory transfer is verified when **DCM EM >> Swapped Memory EM** and **DCM LM << Swapped Memory LM**.
 
 To run any script with `Qwen/Qwen3-1.7B`, pass `--model-name Qwen/Qwen3-1.7B`.

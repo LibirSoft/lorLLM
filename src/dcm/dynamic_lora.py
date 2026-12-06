@@ -111,6 +111,20 @@ class DynamicMemoryState:
             }
         )
 
+    def roll_batch(self, shift: int = 1) -> "DynamicMemoryState":
+        """Roll memory states along batch dim to pair questions with a wrong chunk."""
+        return DynamicMemoryState(
+            {
+                name: DynamicLayerState(
+                    B=torch.roll(st.B, shifts=shift, dims=0),
+                    A=torch.roll(st.A, shifts=shift, dims=0)
+                    if st.A is not None
+                    else None,
+                )
+                for name, st in self.layers.items()
+            }
+        )
+
 
 class DynamicLoRAManager:
     """Controls active execution mode (base/teacher vs. student with memory)."""

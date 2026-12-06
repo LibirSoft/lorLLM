@@ -32,6 +32,7 @@ __all__ = [
     "DynamicLoRALinear",
     "DynamicLoRAManager",
     "DynamicMemoryState",
+    "DirectKVMemoryWriter",
     "PerceiverMemoryWriter",
     "TargetModuleSpec",
     "inject_dynamic_lora",
@@ -50,10 +51,10 @@ def __getattr__(name: str):
         from dcm import dynamic_lora
 
         return getattr(dynamic_lora, name)
-    if name == "PerceiverMemoryWriter":
-        from dcm.memory_writer import PerceiverMemoryWriter
+    if name in {"DirectKVMemoryWriter", "PerceiverMemoryWriter"}:
+        from dcm import memory_writer
 
-        return PerceiverMemoryWriter
+        return getattr(memory_writer, name)
     if name == "DCMModel":
         from dcm.model import DCMModel
 

@@ -27,6 +27,7 @@ class LoRAConfig:
 
 @dataclass
 class WriterConfig:
+    writer_type: str = "perceiver"  # "perceiver" or "direct_kv"
     writer_dim: int = 512
     num_heads: int = 8
     num_layers: int = 2
@@ -34,6 +35,9 @@ class WriterConfig:
     init_scale: float = 0.02
     a_init_scale: float = 0.02
     b_init_scale: float = 0.005
+    pos_prior_init_scale: float = 8.0
+    val_skip_init: float = 0.02
+    key_scale_init: float = 2.0
     use_last_layer_hs: bool = True
     gate_init_bias: float = 2.0
     max_memory_norm: Optional[float] = None

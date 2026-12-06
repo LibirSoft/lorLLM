@@ -15,7 +15,7 @@ from dcm.dynamic_lora import (
     DynamicMemoryState,
     inject_dynamic_lora,
 )
-from dcm.memory_writer import PerceiverMemoryWriter
+from dcm.memory_writer import build_memory_writer
 
 
 _DTYPE_MAP = {
@@ -73,7 +73,7 @@ class DCMModel(nn.Module):
 
         hidden_size = int(base_model.config.hidden_size)
         num_model_layers = int(base_model.config.num_hidden_layers)
-        self.writer = PerceiverMemoryWriter(
+        self.writer = build_memory_writer(
             hidden_size=hidden_size,
             num_model_layers=num_model_layers,
             target_specs=self.target_specs,

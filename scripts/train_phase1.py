@@ -49,13 +49,17 @@ def evaluate_validation(
 ) -> dict[str, float]:
     dcm.eval()
     total_student_loss = 0.0
+    total_swapped_loss = 0.0
     total_empty_loss = 0.0
     total_batches = 0
+    total_swapped_batches = 0
 
     dcm_hits = 0
+    swapped_hits = 0
     empty_hits = 0
     teacher_hits = 0
     total_samples = 0
+    total_swapped_samples = 0
 
     for batch in val_loader:
         chunk_ids = batch["chunk_input_ids"].to(device)
@@ -71,9 +75,10 @@ def evaluate_validation(
         s_gen_ids = batch["student_gen_input_ids"].to(device)
         s_gen_mask = batch["student_gen_attention_mask"].to(device)
         golds = batch["answer_texts"]
+        q_per_chunk = batch.get("questions_per_chunk", 1)
 
         memory = dcm.write_memory(chunk_ids, chunk_mask)
-        mem_for_qa = memory.repeat_interleave(batch.get("questions_per_chunk", 1))
+        mem_for_qa = memory.repeat_interleave(q_per_chunk)
         t_logits = dcm.forward_teacher(t_ids, t_mask)
         s_logits = dcm.forward_student(s_ids, s_mask, mem_for_qa, enable_static=True)
         e_logits = dcm.forward_student(s_ids, s_mask, None, enable_static=False)
@@ -116,6 +121,27 @@ def evaluate_validation(
             pad_token_id=tokenizer.pad_token_id,
         )
 
+        swapped_gen = None
+        if chunk_ids.shape[0] > 1:
+            swapped_mem = memory.roll_batch(shift=1).repeat_interleave(q_per_chunk)
+            sw_logits = dcm.forward_student(
+                s_ids, s_mask, swapped_mem, enable_static=True
+            )
+            _, sw_stats = compute_distillation_and_lm_loss(
+                sw_logits, None, s_labels, None, lambda_kd=0.0, lambda_lm=1.0
+            )
+            total_swapped_loss += sw_stats["lm_loss"]
+            total_swapped_batches += 1
+            swapped_gen = dcm.generate_with_memory(
+                s_gen_ids,
+                s_gen_mask,
+                swapped_mem,
+                max_new_tokens=max_new_tokens,
+                enable_static=True,
+                eos_token_id=tokenizer.eos_token_id,
+                pad_token_id=tokenizer.pad_token_id,
+            )
+
         for i, gold in enumerate(golds):
             g_norm = normalize_answer(gold)
             d_txt = tokenizer.decode(dcm_gen[i], skip_special_tokens=True)
@@ -127,13 +153,20 @@ def evaluate_validation(
                 empty_hits += 1
             if normalize_answer(t_txt) == g_norm:
                 teacher_hits += 1
+            if swapped_gen is not None:
+                sw_txt = tokenizer.decode(swapped_gen[i], skip_special_tokens=True)
+                if normalize_answer(sw_txt) == g_norm:
+                    swapped_hits += 1
+                total_swapped_samples += 1
             total_samples += 1
 
     dcm.train()
     return {
         "val_dcm_lm_loss": total_student_loss / max(1, total_batches),
+        "val_swapped_lm_loss": total_swapped_loss / max(1, total_swapped_batches),
         "val_empty_lm_loss": total_empty_loss / max(1, total_batches),
         "val_dcm_em": dcm_hits / max(1, total_samples),
+        "val_swapped_em": swapped_hits / max(1, total_swapped_samples),
         "val_empty_em": empty_hits / max(1, total_samples),
         "val_teacher_em": teacher_hits / max(1, total_samples),
     }
@@ -290,10 +323,11 @@ def main() -> None:
         )
 
     if cfg.train.writer_lr is not None:
-        param_groups = [
+        raw_groups = [
             {"params": dcm.adapter_parameters(), "lr": cfg.train.lr},
             {"params": dcm.writer_parameters(), "lr": cfg.train.writer_lr},
         ]
+        param_groups = [g for g in raw_groups if len(g["params"]) > 0]
     else:
         param_groups = [{"params": trainable, "lr": cfg.train.lr}]
 
@@ -393,9 +427,11 @@ def main() -> None:
             print(
                 f"\n[Eval @ step {global_step}] "
                 f"DCM_EM={val_metrics['val_dcm_em']*100:.1f}% | "
+                f"Swapped_EM={val_metrics['val_swapped_em']*100:.1f}% | "
                 f"Empty_EM={val_metrics['val_empty_em']*100:.1f}% | "
                 f"Teacher_EM={val_metrics['val_teacher_em']*100:.1f}% | "
                 f"DCM_LM={val_metrics['val_dcm_lm_loss']:.4f} | "
+                f"Swapped_LM={val_metrics['val_swapped_lm_loss']:.4f} | "
                 f"Empty_LM={val_metrics['val_empty_lm_loss']:.4f}"
             )
             with metrics_file.open("a", encoding="utf-8") as fh:

@@ -80,13 +80,15 @@ def main() -> None:
     )
 
     counts = defaultdict(int)
+    swapped_counts = defaultdict(int)
     hits = {
         "teacher": defaultdict(int),
         "empty": defaultdict(int),
+        "swapped": defaultdict(int),
         "dcm": defaultdict(int),
     }
     write_time_s = 0.0
-    gen_time_s = {"teacher": 0.0, "empty": 0.0, "dcm": 0.0}
+    gen_time_s = {"teacher": 0.0, "empty": 0.0, "swapped": 0.0, "dcm": 0.0}
     session_mib_per_sample = 0.0
 
     for batch in loader:
@@ -133,6 +135,22 @@ def main() -> None:
         _sync_if_cuda(device)
         gen_time_s["empty"] += time.perf_counter() - t0
 
+        sw_gen = None
+        if chunk_ids.shape[0] > 1:
+            swapped_memory = memory.roll_batch(shift=1)
+            t0 = time.perf_counter()
+            sw_gen = dcm.generate_with_memory(
+                s_gen_ids,
+                s_gen_mask,
+                swapped_memory,
+                max_new_tokens=cfg.train.max_new_tokens,
+                enable_static=True,
+                eos_token_id=tokenizer.eos_token_id,
+                pad_token_id=tokenizer.pad_token_id,
+            )
+            _sync_if_cuda(device)
+            gen_time_s["swapped"] += time.perf_counter() - t0
+
         t0 = time.perf_counter()
         d_gen = dcm.generate_with_memory(
             s_gen_ids,
@@ -161,13 +179,23 @@ def main() -> None:
                     hits[mode_name]["all"] += 1
                     hits[mode_name][task] += 1
 
+            if sw_gen is not None:
+                swapped_counts["all"] += 1
+                swapped_counts[task] += 1
+                sw_pred = tokenizer.decode(sw_gen[i], skip_special_tokens=True)
+                if normalize_answer(sw_pred) == g_norm:
+                    hits["swapped"]["all"] += 1
+                    hits["swapped"][task] += 1
+
     total_n = max(1, counts["all"])
+    total_sw = max(1, swapped_counts["all"])
     write_ms = (write_time_s / total_n) * 1000.0
 
     def pct(mode: str, key: str) -> str:
-        if counts[key] == 0:
+        denom = swapped_counts[key] if mode == "swapped" else counts[key]
+        if denom == 0:
             return "n/a"
-        return f"{(hits[mode][key] / counts[key]) * 100:.1f}%"
+        return f"{(hits[mode][key] / denom) * 100:.1f}%"
 
     print(f"\n### Baseline Comparison (`{args.split}` split, N={total_n})\n")
     print(
@@ -184,6 +212,11 @@ def main() -> None:
         f"| Sliding Window (No Memory) | {pct('empty', 'all')} | {pct('empty', 'key_value')} | "
         f"{pct('empty', 'fact_update')} | {pct('empty', 'multi_hop')} | "
         f"0.00 MiB | 0.0 | {(gen_time_s['empty']/total_n)*1000:.1f} |"
+    )
+    print(
+        f"| Swapped Memory (Wrong Chunk) | {pct('swapped', 'all')} | {pct('swapped', 'key_value')} | "
+        f"{pct('swapped', 'fact_update')} | {pct('swapped', 'multi_hop')} | "
+        f"{session_mib_per_sample:.2f} MiB | {write_ms:.1f} | {(gen_time_s['swapped']/total_sw)*1000:.1f} |"
     )
     print(
         f"| Dynamic Context Matrix (DCM) | {pct('dcm', 'all')} | {pct('dcm', 'key_value')} | "
