@@ -14,8 +14,11 @@ from tqdm.auto import tqdm
 
 from dcm.config import load_config, save_config
 from dcm.data.synthetic import (
+    DCMChunkGroupCollator,
     DCMCollator,
     DCMDataset,
+    DCMStreamingChunkDataset,
+    generate_chunk_groups,
     generate_synthetic_examples,
     normalize_answer,
 )
@@ -70,8 +73,9 @@ def evaluate_validation(
         golds = batch["answer_texts"]
 
         memory = dcm.write_memory(chunk_ids, chunk_mask)
+        mem_for_qa = memory.repeat_interleave(batch.get("questions_per_chunk", 1))
         t_logits = dcm.forward_teacher(t_ids, t_mask)
-        s_logits = dcm.forward_student(s_ids, s_mask, memory, enable_static=True)
+        s_logits = dcm.forward_student(s_ids, s_mask, mem_for_qa, enable_static=True)
         e_logits = dcm.forward_student(s_ids, s_mask, None, enable_static=False)
 
         _, s_stats = compute_distillation_and_lm_loss(
@@ -87,7 +91,7 @@ def evaluate_validation(
         dcm_gen = dcm.generate_with_memory(
             s_gen_ids,
             s_gen_mask,
-            memory,
+            mem_for_qa,
             max_new_tokens=max_new_tokens,
             enable_static=True,
             eos_token_id=tokenizer.eos_token_id,
@@ -142,6 +146,8 @@ def main() -> None:
     )
     parser.add_argument("--model-name", type=str, default=None)
     parser.add_argument("--output-dir", type=str, default=None)
+    parser.add_argument("--init-from", type=str, default=None)
+    parser.add_argument("--difficulty", type=str, default=None, choices=["easy", "full"])
     parser.add_argument("--max-steps", type=int, default=None)
     parser.add_argument("--batch-size", type=int, default=None)
     parser.add_argument("--device", type=str, default=None)
@@ -152,6 +158,10 @@ def main() -> None:
         cfg.model.model_name = args.model_name
     if args.output_dir:
         cfg.train.output_dir = args.output_dir
+    if args.init_from:
+        cfg.train.init_from = args.init_from
+    if args.difficulty:
+        cfg.data.difficulty = args.difficulty
     if args.max_steps is not None:
         cfg.train.max_steps = args.max_steps
     if args.batch_size is not None:
@@ -172,50 +182,123 @@ def main() -> None:
     print(f"[Phase 1] Loading {cfg.model.model_name} on {device}...")
     base_model, tokenizer = load_base_model_and_tokenizer(cfg.model, device)
     dcm = DCMModel(base_model, cfg)
+    if cfg.train.init_from:
+        extra = dcm.load_checkpoint(cfg.train.init_from)
+        print(
+            f"[Phase 1] Warm-started from {cfg.train.init_from} "
+            f"(step={extra.get('step', '?')})"
+        )
+
     trainable = dcm.trainable_parameters()
     num_trainable = sum(p.numel() for p in trainable)
     print(
-        f"[Phase 1] Wrapped {len(dcm.target_specs)} layers | "
+        f"[Phase 1] Wrapped {len(dcm.target_specs)} layers ({cfg.lora.dynamic_mode}) | "
         f"Trainable params: {num_trainable / 1e6:.2f}M"
     )
 
-    train_examples = generate_synthetic_examples(
-        split="train",
-        num_samples=cfg.data.train_samples,
-        facts_per_chunk=cfg.data.facts_per_chunk,
-        distractor_sentences=cfg.data.distractor_sentences,
-        seed=cfg.data.seed,
+    use_chunk_groups = (
+        cfg.data.questions_per_chunk > 1 or cfg.data.streaming_train
     )
-    val_examples = generate_synthetic_examples(
-        split="val",
-        num_samples=cfg.data.val_samples,
-        facts_per_chunk=cfg.data.facts_per_chunk,
-        distractor_sentences=cfg.data.distractor_sentences,
-        seed=cfg.data.seed,
-    )
+    if use_chunk_groups:
+        collator = DCMChunkGroupCollator(
+            tokenizer=tokenizer,
+            max_chunk_tokens=cfg.data.max_chunk_tokens,
+            max_query_tokens=cfg.data.max_query_tokens,
+            max_teacher_tokens=cfg.data.max_teacher_tokens,
+            enable_thinking=cfg.model.enable_thinking,
+        )
+        if cfg.data.streaming_train:
+            train_dataset = DCMStreamingChunkDataset(
+                split="train",
+                facts_per_chunk=cfg.data.facts_per_chunk,
+                questions_per_chunk=cfg.data.questions_per_chunk,
+                distractor_sentences=cfg.data.distractor_sentences,
+                difficulty=cfg.data.difficulty,
+                seed=cfg.data.seed,
+            )
+            train_loader = DataLoader(
+                train_dataset,
+                batch_size=cfg.train.batch_size,
+                collate_fn=collator,
+            )
+        else:
+            train_groups = generate_chunk_groups(
+                split="train",
+                num_chunks=max(1, cfg.data.train_samples // max(1, cfg.data.questions_per_chunk)),
+                facts_per_chunk=cfg.data.facts_per_chunk,
+                questions_per_chunk=cfg.data.questions_per_chunk,
+                distractor_sentences=cfg.data.distractor_sentences,
+                difficulty=cfg.data.difficulty,
+                seed=cfg.data.seed,
+            )
+            train_loader = DataLoader(
+                DCMDataset(train_groups),
+                batch_size=cfg.train.batch_size,
+                shuffle=True,
+                collate_fn=collator,
+            )
+        val_groups = generate_chunk_groups(
+            split="val",
+            num_chunks=max(1, cfg.data.val_samples // max(1, cfg.data.questions_per_chunk)),
+            facts_per_chunk=cfg.data.facts_per_chunk,
+            questions_per_chunk=cfg.data.questions_per_chunk,
+            distractor_sentences=cfg.data.distractor_sentences,
+            difficulty=cfg.data.difficulty,
+            seed=cfg.data.seed,
+        )
+        val_loader = DataLoader(
+            DCMDataset(val_groups),
+            batch_size=cfg.train.batch_size,
+            shuffle=False,
+            collate_fn=collator,
+        )
+    else:
+        train_examples = generate_synthetic_examples(
+            split="train",
+            num_samples=cfg.data.train_samples,
+            facts_per_chunk=cfg.data.facts_per_chunk,
+            distractor_sentences=cfg.data.distractor_sentences,
+            seed=cfg.data.seed,
+            difficulty=cfg.data.difficulty,
+        )
+        val_examples = generate_synthetic_examples(
+            split="val",
+            num_samples=cfg.data.val_samples,
+            facts_per_chunk=cfg.data.facts_per_chunk,
+            distractor_sentences=cfg.data.distractor_sentences,
+            seed=cfg.data.seed,
+            difficulty=cfg.data.difficulty,
+        )
+        collator = DCMCollator(
+            tokenizer=tokenizer,
+            max_chunk_tokens=cfg.data.max_chunk_tokens,
+            max_query_tokens=cfg.data.max_query_tokens,
+            max_teacher_tokens=cfg.data.max_teacher_tokens,
+            enable_thinking=cfg.model.enable_thinking,
+        )
+        train_loader = DataLoader(
+            DCMDataset(train_examples),
+            batch_size=cfg.train.batch_size,
+            shuffle=True,
+            collate_fn=collator,
+        )
+        val_loader = DataLoader(
+            DCMDataset(val_examples),
+            batch_size=cfg.train.batch_size,
+            shuffle=False,
+            collate_fn=collator,
+        )
 
-    collator = DCMCollator(
-        tokenizer=tokenizer,
-        max_chunk_tokens=cfg.data.max_chunk_tokens,
-        max_query_tokens=cfg.data.max_query_tokens,
-        max_teacher_tokens=cfg.data.max_teacher_tokens,
-        enable_thinking=cfg.model.enable_thinking,
-    )
-    train_loader = DataLoader(
-        DCMDataset(train_examples),
-        batch_size=cfg.train.batch_size,
-        shuffle=True,
-        collate_fn=collator,
-    )
-    val_loader = DataLoader(
-        DCMDataset(val_examples),
-        batch_size=cfg.train.batch_size,
-        shuffle=False,
-        collate_fn=collator,
-    )
+    if cfg.train.writer_lr is not None:
+        param_groups = [
+            {"params": dcm.adapter_parameters(), "lr": cfg.train.lr},
+            {"params": dcm.writer_parameters(), "lr": cfg.train.writer_lr},
+        ]
+    else:
+        param_groups = [{"params": trainable, "lr": cfg.train.lr}]
 
     optimizer = torch.optim.AdamW(
-        trainable, lr=cfg.train.lr, weight_decay=cfg.train.weight_decay
+        param_groups, lr=cfg.train.lr, weight_decay=cfg.train.weight_decay
     )
     scheduler = _build_scheduler(
         optimizer, cfg.train.warmup_steps, cfg.train.max_steps
@@ -250,8 +333,9 @@ def main() -> None:
         s_labels = batch["student_labels"].to(device)
 
         memory = dcm.write_memory(chunk_ids, chunk_mask)
+        mem_for_qa = memory.repeat_interleave(batch.get("questions_per_chunk", 1))
         t_logits = dcm.forward_teacher(t_ids, t_mask)
-        s_logits = dcm.forward_student(s_ids, s_mask, memory, enable_static=True)
+        s_logits = dcm.forward_student(s_ids, s_mask, mem_for_qa, enable_static=True)
 
         loss, stats = compute_distillation_and_lm_loss(
             student_logits=s_logits,
@@ -311,7 +395,8 @@ def main() -> None:
                 f"DCM_EM={val_metrics['val_dcm_em']*100:.1f}% | "
                 f"Empty_EM={val_metrics['val_empty_em']*100:.1f}% | "
                 f"Teacher_EM={val_metrics['val_teacher_em']*100:.1f}% | "
-                f"DCM_LM={val_metrics['val_dcm_lm_loss']:.4f}"
+                f"DCM_LM={val_metrics['val_dcm_lm_loss']:.4f} | "
+                f"Empty_LM={val_metrics['val_empty_lm_loss']:.4f}"
             )
             with metrics_file.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(val_record) + "\n")

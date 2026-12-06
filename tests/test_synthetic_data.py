@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import importlib.util
+from itertools import islice
 from pathlib import Path
 import unittest
 
 from dcm.config import ExperimentConfig, config_from_dict, load_config
 from dcm.data.synthetic import (
     SPLIT_POOLS,
+    generate_chunk_groups,
     generate_synthetic_examples,
     generate_synthetic_passage_and_qas,
+    iter_streaming_chunk_groups,
     normalize_answer,
 )
 
@@ -20,7 +23,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 class TestSyntheticData(unittest.TestCase):
     def test_split_pools_are_strictly_disjoint(self) -> None:
         splits = ("train", "val", "test")
-        for category in ("names", "cities", "projects", "roles", "code_prefixes"):
+        for category in ("first_names", "last_names", "names", "projects"):
             seen: dict[str, set[str]] = {s: set(SPLIT_POOLS[s][category]) for s in splits}
             self.assertEqual(
                 len(seen["train"] & seen["val"]),
@@ -50,7 +53,7 @@ class TestSyntheticData(unittest.TestCase):
 
     def test_all_task_types_and_grounding(self) -> None:
         examples = generate_synthetic_examples(
-            split="val", num_samples=24, facts_per_chunk=5, seed=42
+            split="val", num_samples=24, facts_per_chunk=5, seed=42, difficulty="full"
         )
         task_types = {ex.task_type for ex in examples}
         self.assertEqual(task_types, {"key_value", "fact_update", "multi_hop"})
@@ -60,6 +63,62 @@ class TestSyntheticData(unittest.TestCase):
             self.assertTrue(ex.question.strip())
             self.assertTrue(ex.answer.strip())
             self.assertIn(ex.answer, ex.chunk_text)
+
+    def test_chunk_groups_easy_and_full_and_streaming(self) -> None:
+        easy_groups = generate_chunk_groups(
+            split="val",
+            num_chunks=10,
+            facts_per_chunk=2,
+            questions_per_chunk=2,
+            distractor_sentences=1,
+            difficulty="easy",
+            seed=42,
+        )
+        self.assertEqual(len(easy_groups), 10)
+        for grp in easy_groups:
+            self.assertEqual(len(grp.qas), 2)
+            for q, a, t in grp.qas:
+                self.assertTrue(q.strip())
+                self.assertTrue(a.strip())
+                self.assertEqual(t, "key_value")
+                self.assertIn(a, grp.chunk_text)
+
+        full_groups = generate_chunk_groups(
+            split="test",
+            num_chunks=6,
+            facts_per_chunk=4,
+            questions_per_chunk=4,
+            distractor_sentences=4,
+            difficulty="full",
+            seed=42,
+        )
+        self.assertEqual(len(full_groups), 6)
+        full_tasks = set()
+        for grp in full_groups:
+            self.assertEqual(len(grp.qas), 4)
+            for q, a, t in grp.qas:
+                self.assertTrue(q.strip())
+                self.assertTrue(a.strip())
+                self.assertIn(a, grp.chunk_text)
+                full_tasks.add(t)
+        self.assertEqual(full_tasks, {"key_value", "fact_update", "multi_hop"})
+
+        stream_items = list(
+            islice(
+                iter_streaming_chunk_groups(
+                    split="train",
+                    facts_per_chunk=2,
+                    questions_per_chunk=2,
+                    distractor_sentences=1,
+                    difficulty="easy",
+                    seed=42,
+                ),
+                32,
+            )
+        )
+        self.assertEqual(len(stream_items), 32)
+        unique_chunks = {grp.chunk_text for grp in stream_items}
+        self.assertEqual(len(unique_chunks), 32)
 
     def test_phase0_passage_qas(self) -> None:
         chunk_text, qas = generate_synthetic_passage_and_qas(
@@ -84,20 +143,37 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(cfg.lora.dynamic_mode, "fixed_a")
 
     def test_yaml_configs_if_pyyaml_installed(self) -> None:
-        phase0_path = REPO_ROOT / "configs" / "phase0_sanity.yaml"
-        phase1_path = REPO_ROOT / "configs" / "phase1_singleshot.yaml"
-        self.assertTrue(phase0_path.is_file())
-        self.assertTrue(phase1_path.is_file())
+        config_names = (
+            "phase0_sanity.yaml",
+            "phase1_singleshot.yaml",
+            "phase1_v2_easy.yaml",
+            "phase1_v2_hard.yaml",
+        )
+        for name in config_names:
+            self.assertTrue((REPO_ROOT / "configs" / name).is_file(), name)
 
         if importlib.util.find_spec("yaml") is None:
             self.skipTest("pyyaml not installed in local environment")
 
-        cfg0 = load_config(phase0_path)
-        cfg1 = load_config(phase1_path)
+        cfg0 = load_config(REPO_ROOT / "configs" / "phase0_sanity.yaml")
+        cfg1 = load_config(REPO_ROOT / "configs" / "phase1_singleshot.yaml")
+        cfg2a = load_config(REPO_ROOT / "configs" / "phase1_v2_easy.yaml")
+        cfg2b = load_config(REPO_ROOT / "configs" / "phase1_v2_hard.yaml")
+
         self.assertEqual(cfg0.model.model_name, "Qwen/Qwen3-0.6B")
-        self.assertEqual(cfg1.model.model_name, "Qwen/Qwen3-0.6B")
         self.assertEqual(cfg1.lora.target_modules, ["mlp.down_proj"])
-        self.assertEqual(cfg1.lora.dynamic_rank, 16)
+
+        self.assertEqual(cfg2a.lora.dynamic_mode, "dynamic_ab")
+        self.assertEqual(cfg2a.lora.target_modules, ["self_attn.v_proj", "mlp.down_proj"])
+        self.assertEqual(cfg2a.data.difficulty, "easy")
+        self.assertEqual(cfg2a.data.questions_per_chunk, 2)
+        self.assertTrue(cfg2a.data.streaming_train)
+
+        self.assertEqual(cfg2b.lora.dynamic_mode, "dynamic_ab")
+        self.assertEqual(cfg2b.data.difficulty, "full")
+        self.assertEqual(cfg2b.data.questions_per_chunk, 4)
+        self.assertTrue(cfg2b.data.streaming_train)
+        self.assertEqual(cfg2b.train.init_from, "runs/phase1_v2_easy/best.pt")
 
 
 if __name__ == "__main__":

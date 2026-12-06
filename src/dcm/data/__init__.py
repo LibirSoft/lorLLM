@@ -1,23 +1,41 @@
 """Data generators and collators for Dynamic Context Matrix experiments."""
 
 from dcm.data.synthetic import (
+    SHARED_CITIES,
+    SHARED_COLORS,
+    SHARED_ITEMS,
+    SHARED_ROLES,
     SPLIT_POOLS,
+    DCMChunkGroupCollator,
     DCMCollator,
     DCMDataset,
+    DCMStreamingChunkDataset,
+    SyntheticChunkGroup,
     SyntheticExample,
     format_chat_prompt,
+    generate_chunk_groups,
     generate_synthetic_examples,
     generate_synthetic_passage_and_qas,
+    iter_streaming_chunk_groups,
     normalize_answer,
 )
 
 __all__ = [
+    "SHARED_CITIES",
+    "SHARED_COLORS",
+    "SHARED_ITEMS",
+    "SHARED_ROLES",
     "SPLIT_POOLS",
+    "DCMChunkGroupCollator",
     "DCMCollator",
     "DCMDataset",
+    "DCMStreamingChunkDataset",
+    "SyntheticChunkGroup",
     "SyntheticExample",
     "format_chat_prompt",
+    "generate_chunk_groups",
     "generate_synthetic_examples",
     "generate_synthetic_passage_and_qas",
+    "iter_streaming_chunk_groups",
     "normalize_answer",
 ]

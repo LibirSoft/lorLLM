@@ -19,17 +19,19 @@ lor/
 ├── requirements.txt
 ├── configs/
 │   ├── phase0_sanity.yaml             # Phase 0: Upper-bound capacity sanity check
-│   └── phase1_singleshot.yaml         # Phase 1: Single-shot Memory Writer training
+│   ├── phase1_singleshot.yaml         # Phase 1 v1 baseline (fixed_a, single-QA)
+│   ├── phase1_v2_easy.yaml            # Phase 1 v2a: Curriculum Easy (dynamic_ab, v_proj+down_proj, streaming multi-QA)
+│   └── phase1_v2_hard.yaml            # Phase 1 v2b: Curriculum Full (warm-start on key_value/fact_update/multi_hop)
 ├── src/dcm/
 │   ├── config.py                      # YAML <-> dataclass configuration
 │   ├── dynamic_lora.py                # Static + Dynamic LoRA layers and Memory State
 │   ├── memory_writer.py               # Perceiver / Cross-Attention Memory Writer
 │   ├── model.py                       # DCMModel (Teacher/Student/Encoder wrapper)
 │   ├── losses.py                      # Top-k KL distillation + NTP loss
-│   └── data/synthetic.py              # Zero-leakage synthetic dataset generator
+│   └── data/synthetic.py              # Zero-leakage streaming multi-QA dataset generator
 ├── scripts/
 │   ├── phase0_sanity.py               # Phase 0 capacity sanity check script
-│   ├── train_phase1.py                # Phase 1 training script
+│   ├── train_phase1.py                # Phase 1 training script (supports streaming & warm-start)
 │   └── eval_baselines.py              # Full Context vs Sliding Window vs DCM evaluation
 ├── notebooks/
 │   └── colab_g4_quickstart.ipynb      # Colab G4 (RTX PRO 6000) quickstart notebook
@@ -51,13 +53,15 @@ lor/
    ```bash
    python3 scripts/phase0_sanity.py --config configs/phase0_sanity.yaml
    ```
-4. **Phase 1 — Single-Shot Memory Writer + Static LoRA training:**
+4. **Phase 1 v2a — Curriculum Easy (unseen-entity generalization with streaming Multi-QA):**
    ```bash
-   python3 scripts/train_phase1.py --config configs/phase1_singleshot.yaml
+   python3 scripts/train_phase1.py --config configs/phase1_v2_easy.yaml
+   python3 scripts/eval_baselines.py --config configs/phase1_v2_easy.yaml --checkpoint runs/phase1_v2_easy/best.pt
    ```
-5. **Baseline comparison (`test` split):**
+5. **Phase 1 v2b — Curriculum Full (warm-started on `key_value`, `fact_update`, `multi_hop`):**
    ```bash
-   python3 scripts/eval_baselines.py --config configs/phase1_singleshot.yaml --checkpoint runs/phase1/best.pt
+   python3 scripts/train_phase1.py --config configs/phase1_v2_hard.yaml
+   python3 scripts/eval_baselines.py --config configs/phase1_v2_hard.yaml --checkpoint runs/phase1_v2_hard/best.pt
    ```
 
 To run any script with `Qwen/Qwen3-1.7B`, pass `--model-name Qwen/Qwen3-1.7B`.

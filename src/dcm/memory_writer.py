@@ -39,12 +39,19 @@ class PerceiverMemoryWriter(nn.Module):
         self.dynamic_mode = dynamic_mode
         self.writer_dim = writer_cfg.writer_dim
         self.max_memory_norm = writer_cfg.max_memory_norm
+        self.use_last_layer_hs = writer_cfg.use_last_layer_hs
 
         unique_suffixes = sorted({spec.suffix for spec in self.target_specs})
         self.suffix_to_id = {sfx: idx for idx, sfx in enumerate(unique_suffixes)}
 
         self.kv_norm = nn.LayerNorm(hidden_size)
         self.kv_proj = nn.Linear(hidden_size, self.writer_dim)
+        if self.use_last_layer_hs:
+            self.last_kv_norm = nn.LayerNorm(hidden_size)
+            self.last_kv_proj = nn.Linear(hidden_size, self.writer_dim)
+        else:
+            self.last_kv_norm = None
+            self.last_kv_proj = None
 
         self.base_queries = nn.Parameter(
             torch.randn(1, dynamic_rank, self.writer_dim) * 0.02
@@ -81,7 +88,9 @@ class PerceiverMemoryWriter(nn.Module):
             norm_first=True,
         )
         self.latent_blocks = nn.TransformerEncoder(
-            encoder_layer, num_layers=writer_cfg.num_layers
+            encoder_layer,
+            num_layers=writer_cfg.num_layers,
+            enable_nested_tensor=False,
         )
         self.out_norm = nn.LayerNorm(self.writer_dim)
 
@@ -98,12 +107,18 @@ class PerceiverMemoryWriter(nn.Module):
         self.a_heads = nn.ModuleDict()
         self.a_gates = nn.ModuleDict()
 
+        b_std = (
+            writer_cfg.b_init_scale
+            if self.dynamic_mode == "dynamic_ab"
+            else writer_cfg.init_scale
+        )
+
         for (sfx, in_feat, out_feat), indices in grouped_indices.items():
             head_key = _sanitize_key(f"{sfx}__{in_feat}x{out_feat}")
             self._group_specs.append((head_key, in_feat, out_feat, indices))
 
             b_proj = nn.Linear(self.writer_dim, out_feat)
-            nn.init.normal_(b_proj.weight, std=writer_cfg.init_scale)
+            nn.init.normal_(b_proj.weight, std=b_std)
             nn.init.zeros_(b_proj.bias)
             self.b_heads[head_key] = b_proj
 
@@ -114,7 +129,7 @@ class PerceiverMemoryWriter(nn.Module):
 
             if self.dynamic_mode == "dynamic_ab":
                 a_proj = nn.Linear(self.writer_dim, in_feat)
-                nn.init.normal_(a_proj.weight, std=writer_cfg.init_scale)
+                nn.init.normal_(a_proj.weight, std=writer_cfg.a_init_scale)
                 nn.init.zeros_(a_proj.bias)
                 self.a_heads[head_key] = a_proj
 
@@ -171,6 +186,14 @@ class PerceiverMemoryWriter(nn.Module):
 
         target_hs = target_hs.to(device=device, dtype=torch.float32)
         kv = self.kv_proj(self.kv_norm(target_hs))
+        if self.use_last_layer_hs and self.last_kv_norm is not None and self.last_kv_proj is not None:
+            last_hs = (
+                hidden_states_by_layer[-1]
+                .to(device=device, dtype=torch.float32)
+                .unsqueeze(1)
+                .expand(-1, num_targets, -1, -1)
+            )
+            kv = kv + self.last_kv_proj(self.last_kv_norm(last_hs))
         kv_flat = kv.reshape(batch_size * num_targets, seq_len, self.writer_dim)
 
         # Build query tokens with per-layer and per-module-type conditioning.

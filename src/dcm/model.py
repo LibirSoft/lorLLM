@@ -47,10 +47,16 @@ def load_base_model_and_tokenizer(
         tokenizer.pad_token = tokenizer.eos_token
     tokenizer.padding_side = "right"
 
-    base_model = AutoModelForCausalLM.from_pretrained(
-        model_cfg.model_name,
-        torch_dtype=torch_dtype,
-    )
+    try:
+        base_model = AutoModelForCausalLM.from_pretrained(
+            model_cfg.model_name,
+            dtype=torch_dtype,
+        )
+    except TypeError:
+        base_model = AutoModelForCausalLM.from_pretrained(
+            model_cfg.model_name,
+            torch_dtype=torch_dtype,
+        )
     base_model.to(device)
     base_model.eval()
     return base_model, tokenizer
@@ -82,17 +88,22 @@ class DCMModel(nn.Module):
     def device(self) -> torch.device:
         return next(self.writer.parameters()).device
 
-    def trainable_parameters(self, include_writer: bool = True) -> list[nn.Parameter]:
+    def adapter_parameters(self) -> list[nn.Parameter]:
         params: list[nn.Parameter] = []
         for module in self.base_model.modules():
             if isinstance(module, DynamicLoRALinear):
                 for p in (module.static_A, module.static_B, module.dynamic_A_fixed):
                     if p is not None and p.requires_grad:
                         params.append(p)
+        return params
+
+    def writer_parameters(self) -> list[nn.Parameter]:
+        return [p for p in self.writer.parameters() if p.requires_grad]
+
+    def trainable_parameters(self, include_writer: bool = True) -> list[nn.Parameter]:
+        params = self.adapter_parameters()
         if include_writer:
-            for p in self.writer.parameters():
-                if p.requires_grad:
-                    params.append(p)
+            params.extend(self.writer_parameters())
         return params
 
     def encode_chunk_hidden_states(

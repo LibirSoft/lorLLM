@@ -32,6 +32,9 @@ class WriterConfig:
     num_layers: int = 2
     dropout: float = 0.0
     init_scale: float = 0.02
+    a_init_scale: float = 0.02
+    b_init_scale: float = 0.005
+    use_last_layer_hs: bool = True
     gate_init_bias: float = 2.0
     max_memory_norm: Optional[float] = None
 
@@ -42,8 +45,11 @@ class DataConfig:
     val_samples: int = 200
     test_samples: int = 300
     facts_per_chunk: int = 5
+    questions_per_chunk: int = 1
     num_facts: int = 5
     distractor_sentences: int = 6
+    difficulty: str = "full"  # "easy" or "full"
+    streaming_train: bool = False
     max_chunk_tokens: int = 512
     max_query_tokens: int = 192
     max_teacher_tokens: int = 704
@@ -53,9 +59,11 @@ class DataConfig:
 @dataclass
 class TrainConfig:
     output_dir: str = "runs/phase1"
+    init_from: Optional[str] = None
     batch_size: int = 8
     grad_accum_steps: int = 2
     lr: float = 3e-4
+    writer_lr: Optional[float] = None
     weight_decay: float = 0.01
     warmup_steps: int = 100
     max_steps: int = 1000

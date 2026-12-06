@@ -95,6 +95,22 @@ class DynamicMemoryState:
         ]
         return sum(norms) / len(norms)
 
+    def repeat_interleave(self, repeats: int) -> "DynamicMemoryState":
+        """Differentiably expand each chunk's state across Q questions per chunk."""
+        if repeats <= 1:
+            return self
+        return DynamicMemoryState(
+            {
+                name: DynamicLayerState(
+                    B=st.B.repeat_interleave(repeats, dim=0),
+                    A=st.A.repeat_interleave(repeats, dim=0)
+                    if st.A is not None
+                    else None,
+                )
+                for name, st in self.layers.items()
+            }
+        )
+
 
 class DynamicLoRAManager:
     """Controls active execution mode (base/teacher vs. student with memory)."""

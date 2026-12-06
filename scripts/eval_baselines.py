@@ -32,6 +32,7 @@ def main() -> None:
     )
     parser.add_argument("--checkpoint", type=str, required=True)
     parser.add_argument("--split", type=str, default="test", choices=["val", "test"])
+    parser.add_argument("--difficulty", type=str, default=None, choices=["easy", "full"])
     parser.add_argument("--num-samples", type=int, default=None)
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--model-name", type=str, default=None)
@@ -41,6 +42,8 @@ def main() -> None:
     cfg = load_config(args.config)
     if args.model_name:
         cfg.model.model_name = args.model_name
+    if args.difficulty:
+        cfg.data.difficulty = args.difficulty
 
     device = torch.device(
         args.device or ("cuda" if torch.cuda.is_available() else "cpu")
@@ -60,6 +63,7 @@ def main() -> None:
         facts_per_chunk=cfg.data.facts_per_chunk,
         distractor_sentences=cfg.data.distractor_sentences,
         seed=cfg.data.seed,
+        difficulty=cfg.data.difficulty,
     )
     collator = DCMCollator(
         tokenizer=tokenizer,
