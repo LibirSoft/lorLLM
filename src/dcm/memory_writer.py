@@ -576,34 +576,6 @@ class DirectKVMemoryWriter(nn.Module):
         k_pool = torch.einsum("bnrt,bntd->bnrd", alpha, h_in_key)
         v_pool_last = torch.einsum("bnrt,bntd->bnrd", alpha, h_last_norm)
 
-        if self.bidir_chunk_layers > 0:
-            self.chunk_bidir_in = nn.Linear(hidden_size, self.writer_dim)
-            self.chunk_bidir_norm_in = nn.LayerNorm(self.writer_dim)
-            chunk_encoder_layer = nn.TransformerEncoderLayer(
-                d_model=self.writer_dim,
-                nhead=writer_cfg.num_heads,
-                dim_feedforward=self.writer_dim * 4,
-                dropout=writer_cfg.dropout,
-                activation="gelu",
-                batch_first=True,
-                norm_first=True,
-            )
-            self.chunk_bidir_encoder = nn.TransformerEncoder(
-                chunk_encoder_layer,
-                num_layers=self.bidir_chunk_layers,
-                enable_nested_tensor=False,
-            )
-            self.chunk_bidir_norm_out = nn.LayerNorm(self.writer_dim)
-            self.chunk_bidir_out = nn.Linear(self.writer_dim, hidden_size)
-            nn.init.zeros_(self.chunk_bidir_out.weight)
-            nn.init.zeros_(self.chunk_bidir_out.bias)
-        else:
-            self.chunk_bidir_in = None
-            self.chunk_bidir_norm_in = None
-            self.chunk_bidir_encoder = None
-            self.chunk_bidir_norm_out = None
-            self.chunk_bidir_out = None
-
         if self.val_mixer_layers > 0:
             assert (
                 self.val_in_proj is not None
