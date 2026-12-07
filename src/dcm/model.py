@@ -148,6 +148,7 @@ class DCMModel(nn.Module):
         chunk_input_ids: torch.Tensor,
         chunk_attention_mask: torch.Tensor,
         prev_memory: Optional[DynamicMemoryState] = None,
+        capacity_limit: Optional[int] = None,
     ) -> DynamicMemoryState:
         """Encode a context chunk and return updated DynamicMemoryState."""
         apply_norm = bool(
@@ -159,7 +160,68 @@ class DCMModel(nn.Module):
             chunk_attention_mask,
             apply_input_layernorm=apply_norm,
         )
+        if capacity_limit is not None:
+            return self.writer(
+                hidden_states,
+                chunk_attention_mask,
+                prev_memory=prev_memory,
+                capacity_limit=capacity_limit,
+            )
         return self.writer(hidden_states, chunk_attention_mask, prev_memory=prev_memory)
+
+    @torch.no_grad()
+    def forward_teacher_topk(
+        self,
+        full_input_ids: torch.Tensor,
+        full_attention_mask: torch.Tensor,
+        full_labels: torch.Tensor,
+        top_k: int = 256,
+        chunk_batch_size: int = 4,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Extract compact top-k Teacher logits ONLY at shifted answer token positions."""
+        top_vals_list: list[torch.Tensor] = []
+        top_idx_list: list[torch.Tensor] = []
+        targets_list: list[torch.Tensor] = []
+        total_b = full_input_ids.shape[0]
+        with self.manager.base_only():
+            for start in range(0, total_b, max(1, chunk_batch_size)):
+                end = min(total_b, start + max(1, chunk_batch_size))
+                out = self.base_model(
+                    input_ids=full_input_ids[start:end],
+                    attention_mask=full_attention_mask[start:end],
+                    use_cache=False,
+                )
+                shift_logits = out.logits[:, :-1, :]
+                shift_labels = full_labels[start:end, 1:]
+                mask = shift_labels != -100
+                valid_logits = shift_logits[mask].float()
+                valid_targets = shift_labels[mask]
+                if valid_logits.shape[0] == 0:
+                    continue
+                k_eff = min(int(top_k), valid_logits.shape[-1])
+                vals, idx = torch.topk(valid_logits, k=k_eff, dim=-1)
+                top_vals_list.append(vals)
+                top_idx_list.append(idx)
+                targets_list.append(valid_targets)
+        if not top_vals_list:
+            raise ValueError("Teacher batch contains zero valid answer tokens.")
+        return (
+            torch.cat(top_vals_list, dim=0),
+            torch.cat(top_idx_list, dim=0),
+            torch.cat(targets_list, dim=0),
+        )
+
+    def enable_student_gradient_checkpointing(self) -> None:
+        """Enable gradient checkpointing on frozen base LLM for Phase 2 multi-chunk VRAM safety."""
+        if hasattr(self.base_model, "gradient_checkpointing_enable"):
+            try:
+                self.base_model.gradient_checkpointing_enable(
+                    gradient_checkpointing_kwargs={"use_reentrant": False}
+                )
+            except TypeError:
+                self.base_model.gradient_checkpointing_enable()
+        if hasattr(self.base_model, "enable_input_require_grads"):
+            self.base_model.enable_input_require_grads()
 
     def forward_teacher(
         self,
@@ -266,8 +328,25 @@ class DCMModel(nn.Module):
             payload["extra"] = extra
         torch.save(payload, out_path)
 
-    def load_checkpoint(self, path: str | Path) -> dict[str, Any]:
+    def load_checkpoint(
+        self, path: str | Path, strict: bool = True
+    ) -> dict[str, Any]:
         payload = torch.load(path, map_location=self.device, weights_only=False)
-        self.writer.load_state_dict(payload["writer"])
+        writer_sd = payload["writer"]
+        if strict:
+            self.writer.load_state_dict(writer_sd, strict=True)
+        else:
+            cur_sd = self.writer.state_dict()
+            compatible = {
+                k: v
+                for k, v in writer_sd.items()
+                if k in cur_sd and cur_sd[k].shape == v.shape
+            }
+            skipped = [k for k in writer_sd if k not in compatible]
+            res = self.writer.load_state_dict(compatible, strict=False)
+            print(
+                f"[DCM] Warm-start loaded {len(compatible)} tensors "
+                f"(missing={len(res.missing_keys)}, skipped_shape={len(skipped)})"
+            )
         self.load_adapter_state_dict(payload["adapters"])
         return payload.get("extra", {})

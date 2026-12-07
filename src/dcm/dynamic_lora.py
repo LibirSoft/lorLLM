@@ -33,15 +33,23 @@ class TargetModuleSpec:
 class DynamicLayerState:
     """Per-layer session memory tensors for a batch of conversations."""
 
-    B: torch.Tensor  # (batch, out_features, dynamic_rank)
-    A: Optional[torch.Tensor] = None  # (batch, dynamic_rank, in_features)
+    B: torch.Tensor  # (batch, out_features, r_cur)
+    A: Optional[torch.Tensor] = None  # (batch, r_cur, in_features)
+    K_bank: Optional[torch.Tensor] = None  # (batch, r_cur, in_features) raw unit keys
+    usage: Optional[torch.Tensor] = None  # (batch, r_cur) content weights in [0, 1]
+    age: Optional[torch.Tensor] = None  # (batch, r_cur) chunk age for tie-break eviction
 
 
 class DynamicMemoryState:
     """Mutable per-session Dynamic Context Matrix state across target layers."""
 
-    def __init__(self, layers: Optional[dict[str, DynamicLayerState]] = None) -> None:
+    def __init__(
+        self,
+        layers: Optional[dict[str, DynamicLayerState]] = None,
+        write_sparsity: Optional[torch.Tensor] = None,
+    ) -> None:
         self.layers: dict[str, DynamicLayerState] = layers or {}
+        self.write_sparsity: Optional[torch.Tensor] = write_sparsity
 
     @property
     def num_layers(self) -> int:
@@ -64,9 +72,15 @@ class DynamicMemoryState:
                 name: DynamicLayerState(
                     B=st.B.detach(),
                     A=st.A.detach() if st.A is not None else None,
+                    K_bank=st.K_bank.detach() if st.K_bank is not None else None,
+                    usage=st.usage.detach() if st.usage is not None else None,
+                    age=st.age.detach() if st.age is not None else None,
                 )
                 for name, st in self.layers.items()
-            }
+            },
+            write_sparsity=self.write_sparsity.detach()
+            if self.write_sparsity is not None
+            else None,
         )
 
     def to(
@@ -81,9 +95,21 @@ class DynamicMemoryState:
                     A=st.A.to(device=device, dtype=dtype)
                     if st.A is not None
                     else None,
+                    K_bank=st.K_bank.to(device=device, dtype=dtype)
+                    if st.K_bank is not None
+                    else None,
+                    usage=st.usage.to(device=device, dtype=dtype)
+                    if st.usage is not None
+                    else None,
+                    age=st.age.to(device=device, dtype=dtype)
+                    if st.age is not None
+                    else None,
                 )
                 for name, st in self.layers.items()
-            }
+            },
+            write_sparsity=self.write_sparsity.to(device=device)
+            if self.write_sparsity is not None
+            else None,
         )
 
     def mean_b_norm(self) -> float:
@@ -94,6 +120,16 @@ class DynamicMemoryState:
             for st in self.layers.values()
         ]
         return sum(norms) / len(norms)
+
+    def mean_usage(self) -> float:
+        usages = [
+            st.usage.detach().float().sum(dim=-1).mean().item()
+            for st in self.layers.values()
+            if st.usage is not None
+        ]
+        if not usages:
+            return 0.0
+        return sum(usages) / len(usages)
 
     def repeat_interleave(self, repeats: int) -> "DynamicMemoryState":
         """Differentiably expand each chunk's state across Q questions per chunk."""
@@ -106,9 +142,19 @@ class DynamicMemoryState:
                     A=st.A.repeat_interleave(repeats, dim=0)
                     if st.A is not None
                     else None,
+                    K_bank=st.K_bank.repeat_interleave(repeats, dim=0)
+                    if st.K_bank is not None
+                    else None,
+                    usage=st.usage.repeat_interleave(repeats, dim=0)
+                    if st.usage is not None
+                    else None,
+                    age=st.age.repeat_interleave(repeats, dim=0)
+                    if st.age is not None
+                    else None,
                 )
                 for name, st in self.layers.items()
-            }
+            },
+            write_sparsity=self.write_sparsity,
         )
 
     def roll_batch(self, shift: int = 1) -> "DynamicMemoryState":
@@ -120,9 +166,19 @@ class DynamicMemoryState:
                     A=torch.roll(st.A, shifts=shift, dims=0)
                     if st.A is not None
                     else None,
+                    K_bank=torch.roll(st.K_bank, shifts=shift, dims=0)
+                    if st.K_bank is not None
+                    else None,
+                    usage=torch.roll(st.usage, shifts=shift, dims=0)
+                    if st.usage is not None
+                    else None,
+                    age=torch.roll(st.age, shifts=shift, dims=0)
+                    if st.age is not None
+                    else None,
                 )
                 for name, st in self.layers.items()
-            }
+            },
+            write_sparsity=self.write_sparsity,
         )
 
 

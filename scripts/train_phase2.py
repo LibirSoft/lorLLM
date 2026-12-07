@@ -1,0 +1,440 @@
+"""Phase 2: Recurrent multi-chunk DCM training (M_0 -> M_1 -> ... -> M_N)."""
+
+from __future__ import annotations
+
+import argparse
+from collections import defaultdict
+import json
+import math
+from pathlib import Path
+import random
+from typing import Optional
+
+import torch
+from tqdm.auto import tqdm
+
+from dcm.config import load_config, save_config
+from dcm.data.multi_chunk import (
+    DCMMultiChunkCollator,
+    WikiTextMultiChunkSource,
+    generate_multi_chunk_episodes,
+    sample_multi_chunk_batch,
+)
+from dcm.data.synthetic import normalize_answer
+from dcm.losses import compute_distillation_loss_from_topk
+from dcm.model import DCMModel, load_base_model_and_tokenizer
+
+
+def _build_scheduler(
+    optimizer: torch.optim.Optimizer, warmup_steps: int, max_steps: int
+):
+    def lr_lambda(step: int) -> float:
+        if warmup_steps > 0 and step < warmup_steps:
+            return float(step + 1) / float(max(1, warmup_steps))
+        progress = float(step - warmup_steps) / float(max(1, max_steps - warmup_steps))
+        progress = min(max(progress, 0.0), 1.0)
+        return 0.5 * (1.0 + math.cos(math.pi * progress))
+
+    return torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
+
+
+@torch.no_grad()
+def evaluate_validation(
+    dcm: DCMModel,
+    tokenizer,
+    val_episodes,
+    collator: DCMMultiChunkCollator,
+    max_new_tokens: int,
+    device: torch.device,
+    eval_batch_size: int = 4,
+) -> dict[str, float]:
+    dcm.eval()
+    total_lm = 0.0
+    total_batches = 0
+    hits = defaultdict(int)
+    counts = defaultdict(int)
+    swapped_hits = 0
+    swapped_total = 0
+    sliding_hits = 0
+    teacher_hits = 0
+    mean_usage = 0.0
+
+    for start in range(0, len(val_episodes), eval_batch_size):
+        batch_eps = val_episodes[start : start + eval_batch_size]
+        batch = collator(batch_eps)
+        n_chunks = batch["num_chunks"]
+        q_per_ep = batch["final_q_per_ep"]
+        final = batch["final"]
+
+        mem = None
+        for t in range(n_chunks):
+            c_ids = batch["chunk_input_ids"][t].to(device)
+            c_mask = batch["chunk_attention_mask"][t].to(device)
+            mem = dcm.write_memory(c_ids, c_mask, prev_memory=mem)
+        assert mem is not None
+        mean_usage += mem.mean_usage()
+
+        s_ids = final["student_input_ids"].to(device)
+        s_mask = final["student_attention_mask"].to(device)
+        s_labels = final["student_labels"].to(device)
+        mem_qa = mem.repeat_interleave(q_per_ep)
+
+        s_logits = dcm.forward_student(s_ids, s_mask, mem_qa, enable_static=True)
+        _, lm_stats = compute_distillation_loss_from_topk(
+            s_logits, s_labels, None, None, None, lambda_kd=0.0, lambda_lm=1.0
+        )
+        total_lm += lm_stats["lm_loss"]
+        total_batches += 1
+
+        s_gen_ids = final["student_gen_input_ids"].to(device)
+        s_gen_mask = final["student_gen_attention_mask"].to(device)
+        t_gen_ids = final["teacher_gen_input_ids"].to(device)
+        t_gen_mask = final["teacher_gen_attention_mask"].to(device)
+        sw_gen_ids = final["sliding_gen_input_ids"].to(device)
+        sw_gen_mask = final["sliding_gen_attention_mask"].to(device)
+
+        dcm_gen = dcm.generate_with_memory(
+            s_gen_ids,
+            s_gen_mask,
+            mem_qa,
+            max_new_tokens=max_new_tokens,
+            enable_static=True,
+            eos_token_id=tokenizer.eos_token_id,
+            pad_token_id=tokenizer.pad_token_id,
+        )
+        teacher_gen = dcm.generate_with_memory(
+            t_gen_ids,
+            t_gen_mask,
+            None,
+            max_new_tokens=max_new_tokens,
+            enable_static=False,
+            eos_token_id=tokenizer.eos_token_id,
+            pad_token_id=tokenizer.pad_token_id,
+        )
+        sliding_gen = dcm.generate_with_memory(
+            sw_gen_ids,
+            sw_gen_mask,
+            None,
+            max_new_tokens=max_new_tokens,
+            enable_static=False,
+            eos_token_id=tokenizer.eos_token_id,
+            pad_token_id=tokenizer.pad_token_id,
+        )
+
+        swap_gen = None
+        if len(batch_eps) > 1:
+            swapped_mem = mem.roll_batch(shift=1).repeat_interleave(q_per_ep)
+            swap_gen = dcm.generate_with_memory(
+                s_gen_ids,
+                s_gen_mask,
+                swapped_mem,
+                max_new_tokens=max_new_tokens,
+                enable_static=True,
+                eos_token_id=tokenizer.eos_token_id,
+                pad_token_id=tokenizer.pad_token_id,
+            )
+
+        for i, (gold, task) in enumerate(zip(final["answer_texts"], final["task_types"])):
+            g_norm = normalize_answer(gold)
+            counts["all"] += 1
+            counts[task] += 1
+            d_txt = tokenizer.decode(dcm_gen[i], skip_special_tokens=True)
+            t_txt = tokenizer.decode(teacher_gen[i], skip_special_tokens=True)
+            sl_txt = tokenizer.decode(sliding_gen[i], skip_special_tokens=True)
+            if normalize_answer(d_txt) == g_norm:
+                hits["all"] += 1
+                hits[task] += 1
+            if normalize_answer(t_txt) == g_norm:
+                teacher_hits += 1
+            if normalize_answer(sl_txt) == g_norm:
+                sliding_hits += 1
+            if swap_gen is not None:
+                sw_txt = tokenizer.decode(swap_gen[i], skip_special_tokens=True)
+                if normalize_answer(sw_txt) == g_norm:
+                    swapped_hits += 1
+                swapped_total += 1
+
+    dcm.train()
+    metrics = {
+        "val_dcm_lm_loss": total_lm / max(1, total_batches),
+        "val_dcm_em": hits["all"] / max(1, counts["all"]),
+        "val_teacher_em": teacher_hits / max(1, counts["all"]),
+        "val_sliding_em": sliding_hits / max(1, counts["all"]),
+        "val_swapped_em": swapped_hits / max(1, swapped_total),
+        "val_mean_active_slots": mean_usage / max(1, total_batches),
+    }
+    for task in ("early_recall", "mid_recall", "recent_recall", "cross_chunk_update", "cross_chunk_multihop"):
+        if counts[task] > 0:
+            metrics[f"val_{task}_em"] = hits[task] / counts[task]
+    return metrics
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Phase 2: Recurrent Multi-Chunk DCM Training")
+    parser.add_argument("--config", type=str, default="configs/phase2_recurrent_v1.yaml")
+    parser.add_argument("--output-dir", type=str, default=None)
+    parser.add_argument("--init-from", type=str, default=None)
+    parser.add_argument("--max-steps", type=int, default=None)
+    parser.add_argument("--eval-every", type=int, default=None)
+    parser.add_argument("--real-text-ratio", type=float, default=None)
+    parser.add_argument("--device", type=str, default=None)
+    args = parser.parse_args()
+
+    cfg = load_config(args.config)
+    if args.output_dir:
+        cfg.train.output_dir = args.output_dir
+    if args.init_from:
+        cfg.train.init_from = args.init_from
+    if args.max_steps is not None:
+        cfg.train.max_steps = args.max_steps
+    if args.eval_every is not None:
+        cfg.train.eval_every = args.eval_every
+    if args.real_text_ratio is not None:
+        cfg.data.real_text_ratio = args.real_text_ratio
+
+    device = torch.device(args.device or ("cuda" if torch.cuda.is_available() else "cpu"))
+    rng = random.Random(cfg.train.seed)
+    torch.manual_seed(cfg.train.seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(cfg.train.seed)
+
+    out_dir = Path(cfg.train.output_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    save_config(cfg, out_dir / "resolved_config.yaml")
+
+    print(f"[Phase 2] Loading {cfg.model.model_name} on {device}...")
+    base_model, tokenizer = load_base_model_and_tokenizer(cfg.model, device)
+    dcm = DCMModel(base_model, cfg)
+    if cfg.train.student_grad_checkpointing:
+        dcm.enable_student_gradient_checkpointing()
+        print("[Phase 2] Student gradient checkpointing enabled.")
+
+    if cfg.train.init_from:
+        extra = dcm.load_checkpoint(cfg.train.init_from, strict=False)
+        print(
+            f"[Phase 2] Warm-started from {cfg.train.init_from} "
+            f"(step={extra.get('step', '?')})"
+        )
+
+    trainable = dcm.trainable_parameters()
+    num_trainable = sum(p.numel() for p in trainable)
+    print(
+        f"[Phase 2] Wrapped {len(dcm.target_specs)} layers | bank_slots={cfg.lora.dynamic_rank} "
+        f"| queries={cfg.writer.num_write_queries or cfg.lora.dynamic_rank} | Trainable params: {num_trainable / 1e6:.2f}M"
+    )
+
+    collator = DCMMultiChunkCollator(
+        tokenizer=tokenizer,
+        max_chunk_tokens=cfg.data.max_chunk_tokens,
+        max_query_tokens=cfg.data.max_query_tokens,
+        max_teacher_tokens=cfg.data.max_episode_teacher_tokens,
+        enable_thinking=cfg.model.enable_thinking,
+    )
+
+    real_train_source: Optional[WikiTextMultiChunkSource] = None
+    if cfg.data.real_text_ratio > 0.0:
+        try:
+            print("[Phase 2] Loading Salesforce/wikitext (wikitext-103-raw-v1)...")
+            real_train_source = WikiTextMultiChunkSource(split="train", seed=cfg.data.seed)
+            print(f"[Phase 2] WikiText loaded ({len(real_train_source.articles)} long articles).")
+        except Exception as exc:
+            print(f"[Phase 2] Warning: WikiText unavailable ({exc}); using 100% synthetic data.")
+            real_train_source = None
+
+    inter_step = cfg.train.intermediate_eval_chunk or 2
+    val_episodes = generate_multi_chunk_episodes(
+        split="val",
+        num_episodes=cfg.data.val_samples,
+        num_chunks=cfg.data.eval_chunks[0] if cfg.data.eval_chunks else 4,
+        seed=cfg.data.seed,
+        intermediate_eval_chunk=inter_step,
+        distractors_per_chunk=cfg.data.distractor_sentences,
+    )
+
+    if cfg.train.writer_lr is not None:
+        raw_groups = [
+            {"params": dcm.adapter_parameters(), "lr": cfg.train.lr},
+            {"params": dcm.writer_parameters(), "lr": cfg.train.writer_lr},
+        ]
+        param_groups = [g for g in raw_groups if len(g["params"]) > 0]
+    else:
+        param_groups = [{"params": trainable, "lr": cfg.train.lr}]
+
+    optimizer = torch.optim.AdamW(
+        param_groups, lr=cfg.train.lr, weight_decay=cfg.train.weight_decay
+    )
+    scheduler = _build_scheduler(optimizer, cfg.train.warmup_steps, cfg.train.max_steps)
+
+    metrics_file = out_dir / "metrics.jsonl"
+    best_em = -1.0
+    best_loss = float("inf")
+    global_step = 0
+    accum_counter = 0
+    running = {"loss": 0.0, "kd_loss": 0.0, "lm_loss": 0.0, "token_acc": 0.0, "sparsity": 0.0}
+    cap_choices = cfg.writer.capacity_dropout_choices or [cfg.lora.dynamic_rank]
+    top_k = cfg.train.kd_top_k or 256
+
+    dcm.train()
+    optimizer.zero_grad(set_to_none=True)
+    pbar = tqdm(total=cfg.train.max_steps, desc="Phase 2 Training")
+
+    while global_step < cfg.train.max_steps:
+        n_chunks = rng.randint(cfg.data.min_chunks, cfg.data.max_chunks)
+        cap_limit = rng.choice(cap_choices)
+        episodes = sample_multi_chunk_batch(
+            split="train",
+            batch_size=cfg.train.batch_size,
+            num_chunks=n_chunks,
+            rng=rng,
+            real_source=real_train_source,
+            real_text_ratio=cfg.data.real_text_ratio,
+            intermediate_eval_chunk=inter_step,
+            distractors_per_chunk=cfg.data.distractor_sentences,
+        )
+        batch = collator(episodes)
+
+        mem = None
+        inter_loss: Optional[torch.Tensor] = None
+        sparsity_vals: list[torch.Tensor] = []
+
+        for t in range(n_chunks):
+            c_ids = batch["chunk_input_ids"][t].to(device)
+            c_mask = batch["chunk_attention_mask"][t].to(device)
+            mem = dcm.write_memory(
+                c_ids, c_mask, prev_memory=mem, capacity_limit=cap_limit
+            )
+            if mem.write_sparsity is not None:
+                sparsity_vals.append(mem.write_sparsity)
+
+            if (t + 1) == inter_step and batch["inter"] is not None:
+                inter = batch["inter"]
+                it_vals, it_idx, it_tgt = dcm.forward_teacher_topk(
+                    inter["teacher_input_ids"].to(device),
+                    inter["teacher_attention_mask"].to(device),
+                    inter["teacher_labels"].to(device),
+                    top_k=top_k,
+                    chunk_batch_size=4,
+                )
+                is_logits = dcm.forward_student(
+                    inter["student_input_ids"].to(device),
+                    inter["student_attention_mask"].to(device),
+                    mem.repeat_interleave(batch["inter_q_per_ep"]),
+                    enable_static=True,
+                )
+                inter_loss, _ = compute_distillation_loss_from_topk(
+                    is_logits,
+                    inter["student_labels"].to(device),
+                    it_vals,
+                    it_idx,
+                    it_tgt,
+                    lambda_kd=cfg.train.lambda_kd,
+                    lambda_lm=cfg.train.lambda_lm,
+                    temperature=cfg.train.kd_temperature,
+                )
+
+        assert mem is not None
+        final = batch["final"]
+        ft_vals, ft_idx, ft_tgt = dcm.forward_teacher_topk(
+            final["teacher_input_ids"].to(device),
+            final["teacher_attention_mask"].to(device),
+            final["teacher_labels"].to(device),
+            top_k=top_k,
+            chunk_batch_size=4,
+        )
+        fs_logits = dcm.forward_student(
+            final["student_input_ids"].to(device),
+            final["student_attention_mask"].to(device),
+            mem.repeat_interleave(batch["final_q_per_ep"]),
+            enable_static=True,
+        )
+        final_loss, stats = compute_distillation_loss_from_topk(
+            fs_logits,
+            final["student_labels"].to(device),
+            ft_vals,
+            ft_idx,
+            ft_tgt,
+            lambda_kd=cfg.train.lambda_kd,
+            lambda_lm=cfg.train.lambda_lm,
+            temperature=cfg.train.kd_temperature,
+        )
+
+        total_loss = final_loss
+        if inter_loss is not None:
+            total_loss = total_loss + 0.5 * inter_loss
+        mean_sp = torch.stack(sparsity_vals).mean() if sparsity_vals else final_loss.new_zeros(())
+        if cfg.writer.sparsity_weight > 0.0 and sparsity_vals:
+            total_loss = total_loss + float(cfg.writer.sparsity_weight) * mean_sp
+
+        (total_loss / cfg.train.grad_accum_steps).backward()
+        accum_counter += 1
+
+        for key in ("loss", "kd_loss", "lm_loss", "token_acc"):
+            running[key] += stats[key] / cfg.train.grad_accum_steps
+        running["sparsity"] += float(mean_sp.detach().item()) / cfg.train.grad_accum_steps
+
+        if accum_counter < cfg.train.grad_accum_steps:
+            continue
+
+        torch.nn.utils.clip_grad_norm_(trainable, cfg.train.grad_clip)
+        optimizer.step()
+        scheduler.step()
+        optimizer.zero_grad(set_to_none=True)
+
+        accum_counter = 0
+        global_step += 1
+        pbar.update(1)
+
+        if global_step == 1 or global_step % cfg.train.log_every == 0:
+            record = {
+                "step": global_step,
+                "lr": scheduler.get_last_lr()[0],
+                "active_slots": mem.mean_usage(),
+                **running,
+            }
+            pbar.set_postfix(
+                loss=f"{record['loss']:.3f}",
+                lm=f"{record['lm_loss']:.3f}",
+                acc=f"{record['token_acc']:.2f}",
+                slots=f"{record['active_slots']:.1f}",
+            )
+            with metrics_file.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(record) + "\n")
+
+        running = {"loss": 0.0, "kd_loss": 0.0, "lm_loss": 0.0, "token_acc": 0.0, "sparsity": 0.0}
+
+        if global_step % cfg.train.eval_every == 0 or global_step == cfg.train.max_steps:
+            val_m = evaluate_validation(
+                dcm, tokenizer, val_episodes, collator, cfg.train.max_new_tokens, device
+            )
+            val_rec = {"step": global_step, **val_m}
+            print(
+                f"\n[Eval @ step {global_step}] "
+                f"DCM_EM={val_m['val_dcm_em']*100:.1f}% | "
+                f"early={val_m.get('val_early_recall_em', 0.0)*100:.1f}% | "
+                f"upd={val_m.get('val_cross_chunk_update_em', 0.0)*100:.1f}% | "
+                f"hop={val_m.get('val_cross_chunk_multihop_em', 0.0)*100:.1f}% | "
+                f"Swapped={val_m['val_swapped_em']*100:.1f}% | "
+                f"Teacher={val_m['val_teacher_em']*100:.1f}% | "
+                f"LM={val_m['val_dcm_lm_loss']:.4f}"
+            )
+            with metrics_file.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(val_rec) + "\n")
+
+            improved = val_m["val_dcm_em"] > best_em or (
+                val_m["val_dcm_em"] == best_em and val_m["val_dcm_lm_loss"] < best_loss
+            )
+            if improved:
+                best_em = val_m["val_dcm_em"]
+                best_loss = val_m["val_dcm_lm_loss"]
+                dcm.save_checkpoint(
+                    out_dir / "best.pt",
+                    extra={"step": global_step, "val_metrics": val_m},
+                )
+
+    pbar.close()
+    dcm.save_checkpoint(out_dir / "last.pt", extra={"step": global_step})
+    print(f"[Phase 2] Done. Best Val DCM EM: {best_em*100:.1f}% -> {out_dir / 'best.pt'}")
+
+
+if __name__ == "__main__":
+    main()

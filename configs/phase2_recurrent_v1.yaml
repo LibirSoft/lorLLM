@@ -1,0 +1,93 @@
+# Phase 2 Recurrent Multi-Chunk DCM: Memory-Aware Slot-Bank + Push-Through Weighted Ridge + WikiText Mix
+
+model:
+  model_name: "Qwen/Qwen3-0.6B"
+  dtype: "bfloat16"
+  enable_thinking: false
+
+lora:
+  target_modules:
+    - "self_attn.v_proj"
+  layer_indices: null
+  static_rank: 0
+  static_alpha: 0.0
+  dynamic_rank: 64
+  dynamic_alpha: 64.0
+  dynamic_mode: "dynamic_ab"
+
+writer:
+  writer_type: "direct_kv"
+  writer_dim: 512
+  num_heads: 8
+  num_layers: 2
+  dropout: 0.0
+  init_scale: 0.02
+  a_init_scale: 0.02
+  b_init_scale: 0.005
+  pos_prior_init_scale: 8.0
+  val_skip_init: 0.02
+  val_prop_init: 0.02
+  val_mixer_layers: 0
+  bidir_chunk_layers: 2
+  whitened_keys: true
+  key_ridge_init: 0.1
+  use_input_layernorm: true
+  key_scale_init: 2.0
+  use_last_layer_hs: true
+  gate_init_bias: 2.0
+  max_memory_norm: null
+  recurrence_mode: "slot_bank"
+  num_write_queries: 32
+  per_layer_film: true
+  salience_threshold: 0.15
+  erase_theta_init: 0.72
+  erase_tau_init: 10.0
+  eviction_age_penalty: 0.005
+  sparsity_weight: 0.005
+  capacity_dropout_choices:
+    - 32
+    - 48
+    - 64
+
+data:
+  train_samples: 0
+  val_samples: 24   # validation episodes (N=4 chunks, ~120 QA probes)
+  test_samples: 40  # test episodes per horizon (N=4 and N=8, ~200 QA probes each)
+  facts_per_chunk: 4
+  questions_per_chunk: 4
+  distractor_sentences: 2
+  difficulty: "full"
+  streaming_train: true
+  max_chunk_tokens: 256
+  max_query_tokens: 192
+  max_teacher_tokens: 2048
+  min_chunks: 2
+  max_chunks: 6
+  eval_chunks:
+    - 4
+    - 8
+  real_text_ratio: 0.20
+  max_episode_teacher_tokens: 2048
+  seed: 242
+
+train:
+  output_dir: "runs/phase2_recurrent_v1"
+  init_from: "runs/phase1_v5_whitened_kv/best.pt"
+  batch_size: 2
+  grad_accum_steps: 4
+  lr: 0.0003
+  writer_lr: 0.0003
+  weight_decay: 0.01
+  warmup_steps: 100
+  max_steps: 2000
+  eval_every: 250
+  log_every: 20
+  grad_clip: 1.0
+  lambda_kd: 1.0
+  lambda_lm: 1.0
+  kd_temperature: 1.0
+  kd_top_k: 256
+  intermediate_eval_chunk: 2
+  student_grad_checkpointing: true
+  max_new_tokens: 32
+  seed: 242

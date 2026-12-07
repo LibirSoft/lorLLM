@@ -47,6 +47,15 @@ class WriterConfig:
     use_last_layer_hs: bool = True
     gate_init_bias: float = 2.0
     max_memory_norm: Optional[float] = None
+    recurrence_mode: str = "legacy"  # "legacy" or "slot_bank"
+    num_write_queries: Optional[int] = None
+    per_layer_film: bool = False
+    salience_threshold: float = 0.15
+    erase_theta_init: float = 0.72
+    erase_tau_init: float = 10.0
+    eviction_age_penalty: float = 0.005
+    sparsity_weight: float = 0.0
+    capacity_dropout_choices: Optional[list[int]] = None
 
 
 @dataclass
@@ -63,6 +72,11 @@ class DataConfig:
     max_chunk_tokens: int = 512
     max_query_tokens: int = 192
     max_teacher_tokens: int = 704
+    min_chunks: int = 2
+    max_chunks: int = 6
+    eval_chunks: list[int] = field(default_factory=lambda: [4, 8])
+    real_text_ratio: float = 0.0
+    max_episode_teacher_tokens: int = 2048
     seed: int = 42
 
 
@@ -84,6 +98,8 @@ class TrainConfig:
     lambda_lm: float = 1.0
     kd_temperature: float = 1.0
     kd_top_k: Optional[int] = 256
+    intermediate_eval_chunk: Optional[int] = 2
+    student_grad_checkpointing: bool = False
     max_new_tokens: int = 32
     seed: int = 42
 

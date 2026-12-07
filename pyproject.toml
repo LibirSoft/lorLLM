@@ -12,6 +12,7 @@ dependencies = [
     "torch>=2.4",
     "transformers>=4.51.0",
     "accelerate>=1.0",
+    "datasets>=2.18",
     "pyyaml>=6.0",
     "tqdm>=4.66",
 ]
