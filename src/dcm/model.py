@@ -34,6 +34,13 @@ def resolve_torch_dtype(dtype_name: str, device: torch.device) -> torch.dtype:
         raise ValueError(f"Unsupported dtype: {dtype_name!r}")
     if device.type == "cpu" and dtype in {torch.bfloat16, torch.float16}:
         return torch.float32
+    if (
+        device.type == "cuda"
+        and dtype == torch.bfloat16
+        and hasattr(torch.cuda, "is_bf16_supported")
+        and not torch.cuda.is_bf16_supported()
+    ):
+        return torch.float16
     return dtype
 
 
