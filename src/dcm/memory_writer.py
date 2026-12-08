@@ -430,6 +430,7 @@ class DirectKVMemoryWriter(nn.Module):
         self.layer_ridge_deltas = nn.ParameterDict()
         self.erase_theta_logits = nn.ParameterDict()
         self.erase_tau_logits = nn.ParameterDict()
+        self.erase_key_skips = nn.ModuleDict()
         self.erase_key_projs = nn.ModuleDict()
         self.val_mlps = nn.ModuleDict()
         self.val_skip_scales = nn.ParameterDict()
@@ -536,11 +537,13 @@ class DirectKVMemoryWriter(nn.Module):
                     )
                     if self.erase_key_dim > 0:
                         e_hidden = min(self.writer_dim, 256)
-                        self.erase_key_projs[head_key] = nn.Sequential(
-                            nn.Linear(hidden_size * 2, e_hidden),
-                            nn.GELU(),
-                            nn.Linear(e_hidden, self.erase_key_dim),
-                        )
+                        e_skip = nn.Linear(hidden_size * 2, self.erase_key_dim, bias=False)
+                        nn.init.orthogonal_(e_skip.weight)
+                        self.erase_key_skips[head_key] = e_skip
+                        e_in = nn.Linear(hidden_size * 2, e_hidden, bias=False)
+                        e_out = nn.Linear(e_hidden, self.erase_key_dim, bias=False)
+                        nn.init.normal_(e_out.weight, std=0.02)
+                        self.erase_key_projs[head_key] = nn.Sequential(e_in, nn.Tanh(), e_out)
 
         layer_ids = [
             spec.layer_idx + 1 if 0 <= spec.layer_idx < num_model_layers else 0
@@ -782,10 +785,10 @@ class DirectKVMemoryWriter(nn.Module):
                 if self.erase_key_dim > 0 and head_key in self.erase_key_projs:
                     grp_k_centered = grp_k - h_in_mean.index_select(1, idx_tensor)
                     grp_v_centered = grp_v_last - h_last_mean.unsqueeze(1)
+                    grp_e_in = torch.cat([grp_k_centered, grp_v_centered], dim=-1)
+                    e_raw = self.erase_key_skips[head_key](grp_e_in) + self.erase_key_projs[head_key](grp_e_in)
                     e_cand = F.normalize(
-                        self.erase_key_projs[head_key](
-                            torch.cat([grp_k_centered, grp_v_centered], dim=-1)
-                        ),
+                        e_raw,
                         p=2,
                         dim=-1,
                         eps=1e-6,
