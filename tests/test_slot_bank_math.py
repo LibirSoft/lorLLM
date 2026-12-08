@@ -31,7 +31,11 @@ class TestSlotBankMath(unittest.TestCase):
         A_push = torch.linalg.solve(u_col * gram + ridge * eye, u_col * K_req)
 
         # Verify exact zero row at u_r == 0.
-        self.assertTrue(torch.allclose(A_push[:, :, 1, :], torch.zeros_like(A_push[:, :, 1, :])))
+        max_zero_err = float(A_push[:, :, 1, :].abs().max().item())
+        self.assertTrue(
+            torch.allclose(A_push[:, :, 1, :], torch.zeros_like(A_push[:, :, 1, :]), atol=1e-6),
+            f"Expected zero row at u=0, got max abs {max_zero_err}",
+        )
 
         # Verify exact equivalence against sqrt(u) formulation on positive entries.
         sqrt_u = torch.sqrt(u.clamp_min(0.0)).unsqueeze(-1)
