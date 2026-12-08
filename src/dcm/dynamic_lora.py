@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 import math
 import re
-from typing import Iterator, Optional
+from typing import Any, Iterator, Optional
 
 import torch
 import torch.nn as nn
@@ -182,6 +182,34 @@ class DynamicMemoryState:
         )
 
 
+class _ManagerStateContext:
+    """Reusable context manager that restores a captured DynamicLoRAManager state."""
+
+    def __init__(
+        self,
+        manager: "DynamicLoRAManager",
+        mode: str,
+        memory: Optional[DynamicMemoryState],
+        enable_static: bool,
+    ) -> None:
+        self.manager = manager
+        self.mode = mode
+        self.memory = memory
+        self.enable_static = enable_static
+        self._prev: Optional[tuple[str, Optional[DynamicMemoryState], bool]] = None
+
+    def __enter__(self) -> None:
+        self._prev = (self.manager.mode, self.manager.memory, self.manager.enable_static)
+        self.manager.mode = self.mode
+        self.manager.memory = self.memory
+        self.manager.enable_static = self.enable_static
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        assert self._prev is not None
+        self.manager.mode, self.manager.memory, self.manager.enable_static = self._prev
+        self._prev = None
+
+
 class DynamicLoRAManager:
     """Controls active execution mode (base/teacher vs. student with memory)."""
 
@@ -225,6 +253,16 @@ class DynamicLoRAManager:
             self.mode = prev_mode
             self.memory = prev_memory
             self.enable_static = prev_static
+
+    def checkpoint_context_fn(self) -> tuple[Any, Any]:
+        """PyTorch checkpoint context_fn capturing active memory for recomputation."""
+        recompute_ctx = _ManagerStateContext(
+            self,
+            mode=self.mode,
+            memory=self.memory,
+            enable_static=self.enable_static,
+        )
+        return nullcontext(), recompute_ctx
 
 
 class DynamicLoRALinear(nn.Module):

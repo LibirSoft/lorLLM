@@ -213,13 +213,14 @@ class DCMModel(nn.Module):
 
     def enable_student_gradient_checkpointing(self) -> None:
         """Enable gradient checkpointing on frozen base LLM for Phase 2 multi-chunk VRAM safety."""
+        ckpt_kwargs = {
+            "use_reentrant": False,
+            "context_fn": self.manager.checkpoint_context_fn,
+        }
         if hasattr(self.base_model, "gradient_checkpointing_enable"):
-            try:
-                self.base_model.gradient_checkpointing_enable(
-                    gradient_checkpointing_kwargs={"use_reentrant": False}
-                )
-            except TypeError:
-                self.base_model.gradient_checkpointing_enable()
+            self.base_model.gradient_checkpointing_enable(
+                gradient_checkpointing_kwargs=ckpt_kwargs
+            )
         if hasattr(self.base_model, "enable_input_require_grads"):
             self.base_model.enable_input_require_grads()
 

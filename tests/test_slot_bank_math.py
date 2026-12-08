@@ -173,6 +173,94 @@ class TestSlotBankMath(unittest.TestCase):
         self.assertGreater(len(grads), 0)
         self.assertTrue(all(torch.isfinite(g).all().item() for g in grads))
 
+    def test_checkpoint_context_fn_preserves_multi_memory_gradients(self) -> None:
+        import torch
+        import torch.nn as nn
+        import torch.utils.checkpoint as cp
+
+        from dcm.config import LoRAConfig
+        from dcm.dynamic_lora import (
+            DynamicLayerState,
+            DynamicLoRALinear,
+            DynamicLoRAManager,
+            DynamicMemoryState,
+        )
+
+        torch.manual_seed(13)
+        manager = DynamicLoRAManager()
+        base = nn.Linear(16, 16, bias=False)
+        lora_cfg = LoRAConfig(
+            target_modules=["proj"],
+            static_rank=0,
+            dynamic_rank=4,
+            dynamic_alpha=4.0,
+            dynamic_mode="dynamic_ab",
+        )
+        layer = DynamicLoRALinear(base, "layer.0.proj", lora_cfg, manager)
+
+        x_data = torch.randn(2, 5, 16)
+        a1_data = torch.randn(2, 4, 16)
+        b1_data = torch.randn(2, 16, 4)
+        a2_data = torch.randn(2, 4, 16)
+        b2_data = torch.randn(2, 16, 4)
+
+        # Reference pass without checkpointing.
+        x_ref = x_data.clone().requires_grad_(True)
+        A1_ref = a1_data.clone().requires_grad_(True)
+        B1_ref = b1_data.clone().requires_grad_(True)
+        A2_ref = a2_data.clone().requires_grad_(True)
+        B2_ref = b2_data.clone().requires_grad_(True)
+        mem1_ref = DynamicMemoryState({"layer.0.proj": DynamicLayerState(B=B1_ref, A=A1_ref)})
+        mem2_ref = DynamicMemoryState({"layer.0.proj": DynamicLayerState(B=B2_ref, A=A2_ref)})
+
+        with manager.with_memory(mem1_ref):
+            y1_ref = layer(x_ref)
+        with manager.with_memory(mem2_ref):
+            y2_ref = layer(x_ref)
+        loss_ref = (y1_ref ** 2).sum() + 0.5 * (y2_ref ** 2).sum()
+        loss_ref.backward()
+        ref_grads = [t.grad.clone() for t in (A1_ref, B1_ref, A2_ref, B2_ref)]
+
+        # Checkpointed pass: both contexts exit BEFORE backward().
+        x_ckpt = x_data.clone().requires_grad_(True)
+        A1_ckpt = a1_data.clone().requires_grad_(True)
+        B1_ckpt = b1_data.clone().requires_grad_(True)
+        A2_ckpt = a2_data.clone().requires_grad_(True)
+        B2_ckpt = b2_data.clone().requires_grad_(True)
+        mem1_ckpt = DynamicMemoryState({"layer.0.proj": DynamicLayerState(B=B1_ckpt, A=A1_ckpt)})
+        mem2_ckpt = DynamicMemoryState({"layer.0.proj": DynamicLayerState(B=B2_ckpt, A=A2_ckpt)})
+
+        with manager.with_memory(mem1_ckpt):
+            y1_c = cp.checkpoint(
+                layer,
+                x_ckpt,
+                use_reentrant=False,
+                context_fn=manager.checkpoint_context_fn,
+            )
+        with manager.with_memory(mem2_ckpt):
+            y2_c = cp.checkpoint(
+                layer,
+                x_ckpt,
+                use_reentrant=False,
+                context_fn=manager.checkpoint_context_fn,
+            )
+
+        self.assertIsNone(manager.memory)
+        loss_ckpt = (y1_c ** 2).sum() + 0.5 * (y2_c ** 2).sum()
+        loss_ckpt.backward()
+        self.assertIsNone(manager.memory)
+
+        for name, ckpt_t, ref_g in zip(
+            ("A1", "B1", "A2", "B2"),
+            (A1_ckpt, B1_ckpt, A2_ckpt, B2_ckpt),
+            ref_grads,
+        ):
+            self.assertIsNotNone(ckpt_t.grad, f"Missing gradient for {name}")
+            self.assertTrue(
+                torch.allclose(ckpt_t.grad, ref_g, atol=1e-5, rtol=1e-4),
+                f"Gradient mismatch for {name}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
