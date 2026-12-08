@@ -287,6 +287,13 @@ class PerceiverMemoryWriter(nn.Module):
         return DynamicMemoryState(next_layers)
 
 
+def _safe_linalg_solve(lhs: torch.Tensor, rhs: torch.Tensor) -> torch.Tensor:
+    """Solve lhs @ X = rhs, offloading to CPU on pre-Ampere GPUs (e.g. T4 sm_75) lacking cuSOLVER kernels."""
+    if lhs.is_cuda and torch.cuda.get_device_capability(lhs.device) < (8, 0):
+        return torch.linalg.solve(lhs.cpu(), rhs.cpu()).to(lhs.device)
+    return torch.linalg.solve(lhs, rhs)
+
+
 class DirectKVMemoryWriter(nn.Module):
     """Full-dimensional Key-Value Memory Writer with position-diverse attention routing."""
 
@@ -946,7 +953,7 @@ class DirectKVMemoryWriter(nn.Module):
                 scale = self.key_log_scales[head_key].view(1, 1, 1, 1)
                 if head_key in self.layer_key_scale_deltas:
                     scale = scale + self.layer_key_scale_deltas[head_key]
-                A_next = torch.linalg.solve(
+                A_next = _safe_linalg_solve(
                     u_col * gram + ridge * eye, u_col * K_next
                 ) * torch.exp(scale)
                 B_next = self._apply_norm_cap(V_next)
@@ -994,7 +1001,7 @@ class DirectKVMemoryWriter(nn.Module):
                     if head_key in self.layer_ridge_deltas:
                         ridge_logit = ridge_logit + self.layer_ridge_deltas[head_key]
                     ridge = F.softplus(ridge_logit) + 0.02
-                    k_orth = torch.linalg.solve(gram + ridge * eye, k_unit)
+                    k_orth = _safe_linalg_solve(gram + ridge * eye, k_unit)
                     delta_A = k_orth * torch.exp(scale)
                 else:
                     delta_A = k_unit * torch.exp(scale)
