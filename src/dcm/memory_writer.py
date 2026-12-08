@@ -324,6 +324,8 @@ class DirectKVMemoryWriter(nn.Module):
         self.per_layer_film = bool(writer_cfg.per_layer_film)
         self.salience_threshold = float(writer_cfg.salience_threshold)
         self.eviction_age_penalty = float(writer_cfg.eviction_age_penalty)
+        self.erase_key_dim = max(0, int(writer_cfg.erase_key_dim))
+        self.use_intra_dedup = bool(writer_cfg.use_intra_dedup)
 
         unique_suffixes = sorted({spec.suffix for spec in self.target_specs})
         self.suffix_to_id = {sfx: idx for idx, sfx in enumerate(unique_suffixes)}
@@ -428,6 +430,7 @@ class DirectKVMemoryWriter(nn.Module):
         self.layer_ridge_deltas = nn.ParameterDict()
         self.erase_theta_logits = nn.ParameterDict()
         self.erase_tau_logits = nn.ParameterDict()
+        self.erase_key_projs = nn.ModuleDict()
         self.val_mlps = nn.ModuleDict()
         self.val_skip_scales = nn.ParameterDict()
         self.val_prop_scales = nn.ParameterDict()
@@ -531,6 +534,13 @@ class DirectKVMemoryWriter(nn.Module):
                             math.log(math.expm1(tau_clamped - 1.0)),
                         )
                     )
+                    if self.erase_key_dim > 0:
+                        e_hidden = min(self.writer_dim, 256)
+                        self.erase_key_projs[head_key] = nn.Sequential(
+                            nn.Linear(hidden_size * 2, e_hidden),
+                            nn.GELU(),
+                            nn.Linear(e_hidden, self.erase_key_dim),
+                        )
 
         layer_ids = [
             spec.layer_idx + 1 if 0 <= spec.layer_idx < num_model_layers else 0
@@ -617,6 +627,17 @@ class DirectKVMemoryWriter(nn.Module):
             )
         else:
             h_last_ctx = h_last_base
+
+        valid_f = valid_mask.float()
+        valid_denom = valid_f.sum(dim=1, keepdim=True).clamp_min(1.0)
+        h_in_mean = (
+            (h_in_key * valid_f.view(batch_size, 1, seq_len, 1)).sum(dim=2, keepdim=True)
+            / valid_denom.view(batch_size, 1, 1, 1)
+        )
+        h_last_mean = (
+            (h_last_ctx * valid_f.unsqueeze(-1)).sum(dim=1, keepdim=True)
+            / valid_denom.unsqueeze(-1)
+        )
 
         # Memory-efficient split projection equivalent to linear(cat([h_in_router, h_last_norm], -1)).
         proj_in = F.linear(
@@ -758,20 +779,40 @@ class DirectKVMemoryWriter(nn.Module):
                 v_cand = v_cand.index_select(3, pos_order)
                 w_hat = w_hat.index_select(2, pos_order)
 
+                if self.erase_key_dim > 0 and head_key in self.erase_key_projs:
+                    grp_k_centered = grp_k - h_in_mean.index_select(1, idx_tensor)
+                    grp_v_centered = grp_v_last - h_last_mean.unsqueeze(1)
+                    e_cand = F.normalize(
+                        self.erase_key_projs[head_key](
+                            torch.cat([grp_k_centered, grp_v_centered], dim=-1)
+                        ),
+                        p=2,
+                        dim=-1,
+                        eps=1e-6,
+                    )
+                    e_cand = e_cand.index_select(2, pos_order)
+                else:
+                    e_cand = None
+
+                match_cand = e_cand if e_cand is not None else k_cand
+
                 theta = torch.sigmoid(self.erase_theta_logits[head_key])  # (1, G, 1, 1)
                 tau = F.softplus(self.erase_tau_logits[head_key]) + 1.0  # (1, G, 1, 1)
-                q_count = k_cand.shape[2]
-                sim_intra = torch.matmul(k_cand, k_cand.transpose(-1, -2))  # (B, G, Q, Q)
-                upper = torch.triu(
-                    torch.ones(q_count, q_count, device=device, dtype=torch.bool),
-                    diagonal=1,
-                ).view(1, 1, q_count, q_count)
-                intra_match = w_hat.unsqueeze(-2) * torch.sigmoid(
-                    tau * (sim_intra - theta)
-                )
-                intra_match = intra_match.masked_fill(~upper, 0.0)
-                e_intra = intra_match.max(dim=-1).values  # (B, G, Q)
-                w_cand = w_hat * (1.0 - e_intra)
+                if self.use_intra_dedup:
+                    q_count = match_cand.shape[2]
+                    sim_intra = torch.matmul(match_cand, match_cand.transpose(-1, -2))  # (B, G, Q, Q)
+                    upper = torch.triu(
+                        torch.ones(q_count, q_count, device=device, dtype=torch.bool),
+                        diagonal=1,
+                    ).view(1, 1, q_count, q_count)
+                    intra_match = w_hat.unsqueeze(-2) * torch.sigmoid(
+                        tau * (sim_intra - theta)
+                    )
+                    intra_match = intra_match.masked_fill(~upper, 0.0)
+                    e_intra = intra_match.max(dim=-1).values  # (B, G, Q)
+                    w_cand = w_hat * (1.0 - e_intra)
+                else:
+                    w_cand = w_hat
                 cand_age = torch.zeros_like(w_cand)
 
                 first_name = self.target_specs[indices[0]].name
@@ -821,7 +862,25 @@ class DirectKVMemoryWriter(nn.Module):
                         ],
                         dim=1,
                     )
-                    sim_cross = torch.matmul(K_old, k_cand.transpose(-1, -2))  # (B, G, R, Q)
+                    use_e_bank = (
+                        e_cand is not None
+                        and prev_memory.layers[first_name].E_bank is not None
+                    )
+                    if use_e_bank:
+                        E_old = torch.stack(
+                            [
+                                prev_memory.layers[self.target_specs[i].name].E_bank.to(
+                                    device=device, dtype=torch.float32
+                                )
+                                for i in indices
+                            ],
+                            dim=1,
+                        )
+                        sim_cross = torch.matmul(E_old, e_cand.transpose(-1, -2))  # (B, G, R, Q)
+                        E_pool: Optional[torch.Tensor] = torch.cat([E_old, e_cand], dim=2)
+                    else:
+                        sim_cross = torch.matmul(K_old, k_cand.transpose(-1, -2))  # (B, G, R, Q)
+                        E_pool = None
                     cross_match = w_cand.unsqueeze(-2) * torch.sigmoid(
                         tau * (sim_cross - theta)
                     )
@@ -838,6 +897,7 @@ class DirectKVMemoryWriter(nn.Module):
                     V_pool = v_cand
                     u_pool = w_cand
                     age_pool = cand_age
+                    E_pool = e_cand
 
                 r_eff = (
                     min(self.bank_slots, int(capacity_limit))
@@ -859,8 +919,16 @@ class DirectKVMemoryWriter(nn.Module):
                     )
                     u_next = torch.gather(u_pool, 2, top_idx)
                     age_next = torch.gather(age_pool, 2, top_idx)
+                    E_next = (
+                        torch.gather(
+                            E_pool, 2, top_idx.unsqueeze(-1).expand(-1, -1, -1, self.erase_key_dim)
+                        )
+                        if E_pool is not None
+                        else None
+                    )
                 else:
                     K_next, V_next, u_next, age_next = K_pool, V_pool, u_pool, age_pool
+                    E_next = E_pool
 
                 r_cur = K_next.shape[2]
                 gram = torch.matmul(K_next, K_next.transpose(-1, -2))
@@ -889,6 +957,7 @@ class DirectKVMemoryWriter(nn.Module):
                         K_bank=K_next[:, local_i],
                         usage=u_next[:, local_i],
                         age=age_next[:, local_i],
+                        E_bank=E_next[:, local_i] if E_next is not None else None,
                     )
                 continue
 

@@ -261,6 +261,79 @@ class TestSlotBankMath(unittest.TestCase):
                 f"Gradient mismatch for {name}",
             )
 
+    def test_centered_erase_key_resists_anisotropic_over_erasing(self) -> None:
+        import torch
+
+        from dcm.config import WriterConfig
+        from dcm.dynamic_lora import TargetModuleSpec
+        from dcm.memory_writer import DirectKVMemoryWriter
+
+        torch.manual_seed(29)
+        H = 32
+        specs = [
+            TargetModuleSpec(
+                name=f"model.layers.{i}.self_attn.v_proj",
+                layer_idx=i,
+                suffix="self_attn.v_proj",
+                in_features=H,
+                out_features=H,
+            )
+            for i in range(2)
+        ]
+        writer_cfg = WriterConfig(
+            writer_type="direct_kv",
+            writer_dim=32,
+            num_heads=4,
+            num_layers=1,
+            bidir_chunk_layers=0,
+            whitened_keys=True,
+            use_input_layernorm=True,
+            recurrence_mode="slot_bank",
+            num_write_queries=4,
+            per_layer_film=True,
+            salience_threshold=0.15,
+            erase_theta_init=0.65,
+            erase_tau_init=8.0,
+            erase_key_dim=64,
+            use_intra_dedup=False,
+        )
+        writer = DirectKVMemoryWriter(
+            hidden_size=H,
+            num_model_layers=2,
+            target_specs=specs,
+            dynamic_rank=8,
+            dynamic_mode="dynamic_ab",
+            writer_cfg=writer_cfg,
+        )
+
+        # Construct two distinct chunks sharing a massive common anisotropic cone direction
+        # (raw cosine > 0.95 between chunks) to verify centered E_bank prevents over-erasing.
+        B, T = 2, 10
+        cone = torch.randn(1, 1, H)
+        cone = cone / cone.norm(dim=-1, keepdim=True)
+        hs1 = [10.0 * cone + 0.4 * torch.randn(B, T, H) for _ in range(3)]
+        hs2 = [10.0 * cone + 0.4 * torch.randn(B, T, H) for _ in range(3)]
+        mask = torch.ones(B, T, dtype=torch.long)
+
+        m1 = writer(hs1, mask)
+        m2 = writer(hs2, mask, prev_memory=m1, capacity_limit=8)
+
+        e1 = m1.layers[specs[0].name].E_bank
+        e2 = m2.layers[specs[0].name].E_bank
+        self.assertIsNotNone(e1)
+        self.assertIsNotNone(e2)
+        self.assertEqual(tuple(e2.shape), (B, 8, 64))
+        self.assertGreater(m2.mean_usage(), m1.mean_usage() * 1.4)
+
+        loss = sum((st.A ** 2).sum() + (st.B ** 2).sum() for st in m2.layers.values())
+        loss.backward()
+        ek_grads = [p.grad for p in writer.erase_key_projs.parameters() if p.grad is not None]
+        th_grads = [p.grad for p in writer.erase_theta_logits.parameters() if p.grad is not None]
+        self.assertGreater(len(ek_grads), 0)
+        self.assertGreater(len(th_grads), 0)
+        self.assertTrue(all(torch.isfinite(g).all().item() and g.abs().sum().item() > 0 for g in ek_grads))
+        self.assertTrue(all(torch.isfinite(g).all().item() and g.abs().sum().item() > 0 for g in th_grads))
+
 
 if __name__ == "__main__":
     unittest.main()

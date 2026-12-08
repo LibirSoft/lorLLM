@@ -56,6 +56,8 @@ class WriterConfig:
     eviction_age_penalty: float = 0.005
     sparsity_weight: float = 0.0
     capacity_dropout_choices: Optional[list[int]] = None
+    erase_key_dim: int = 0
+    use_intra_dedup: bool = True
 
 
 @dataclass

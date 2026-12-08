@@ -177,6 +177,9 @@ def main() -> None:
     parser.add_argument("--max-steps", type=int, default=None)
     parser.add_argument("--eval-every", type=int, default=None)
     parser.add_argument("--real-text-ratio", type=float, default=None)
+    parser.add_argument("--batch-size", type=int, default=None)
+    parser.add_argument("--grad-accum-steps", type=int, default=None)
+    parser.add_argument("--no-grad-ckpt", action="store_true")
     parser.add_argument("--device", type=str, default=None)
     args = parser.parse_args()
 
@@ -191,6 +194,12 @@ def main() -> None:
         cfg.train.eval_every = args.eval_every
     if args.real_text_ratio is not None:
         cfg.data.real_text_ratio = args.real_text_ratio
+    if args.batch_size is not None:
+        cfg.train.batch_size = args.batch_size
+    if args.grad_accum_steps is not None:
+        cfg.train.grad_accum_steps = args.grad_accum_steps
+    if args.no_grad_ckpt:
+        cfg.train.student_grad_checkpointing = False
 
     device = torch.device(args.device or ("cuda" if torch.cuda.is_available() else "cpu"))
     rng = random.Random(cfg.train.seed)

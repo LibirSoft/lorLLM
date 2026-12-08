@@ -38,6 +38,7 @@ class DynamicLayerState:
     K_bank: Optional[torch.Tensor] = None  # (batch, r_cur, in_features) raw unit keys
     usage: Optional[torch.Tensor] = None  # (batch, r_cur) content weights in [0, 1]
     age: Optional[torch.Tensor] = None  # (batch, r_cur) chunk age for tie-break eviction
+    E_bank: Optional[torch.Tensor] = None  # (batch, r_cur, erase_key_dim) centered erase keys
 
 
 class DynamicMemoryState:
@@ -75,6 +76,7 @@ class DynamicMemoryState:
                     K_bank=st.K_bank.detach() if st.K_bank is not None else None,
                     usage=st.usage.detach() if st.usage is not None else None,
                     age=st.age.detach() if st.age is not None else None,
+                    E_bank=st.E_bank.detach() if st.E_bank is not None else None,
                 )
                 for name, st in self.layers.items()
             },
@@ -103,6 +105,9 @@ class DynamicMemoryState:
                     else None,
                     age=st.age.to(device=device, dtype=dtype)
                     if st.age is not None
+                    else None,
+                    E_bank=st.E_bank.to(device=device, dtype=dtype)
+                    if st.E_bank is not None
                     else None,
                 )
                 for name, st in self.layers.items()
@@ -151,6 +156,9 @@ class DynamicMemoryState:
                     age=st.age.repeat_interleave(repeats, dim=0)
                     if st.age is not None
                     else None,
+                    E_bank=st.E_bank.repeat_interleave(repeats, dim=0)
+                    if st.E_bank is not None
+                    else None,
                 )
                 for name, st in self.layers.items()
             },
@@ -174,6 +182,9 @@ class DynamicMemoryState:
                     else None,
                     age=torch.roll(st.age, shifts=shift, dims=0)
                     if st.age is not None
+                    else None,
+                    E_bank=torch.roll(st.E_bank, shifts=shift, dims=0)
+                    if st.E_bank is not None
                     else None,
                 )
                 for name, st in self.layers.items()
