@@ -833,10 +833,9 @@ class TestSlotBankMath(unittest.TestCase):
         span_cfg = WriterConfig(
             **{**base_cfg.__dict__, "val_span_conv_kernel": 5}
         )
-        torch.manual_seed(99)
         w_no_conv = DirectKVMemoryWriter(D, L, specs, dynamic_rank=32, dynamic_mode="dynamic_ab", writer_cfg=base_cfg)
-        torch.manual_seed(99)
         w_with_conv = DirectKVMemoryWriter(D, L, specs, dynamic_rank=32, dynamic_mode="dynamic_ab", writer_cfg=span_cfg)
+        w_with_conv.load_state_dict(w_no_conv.state_dict(), strict=False)
 
         hs = tuple(torch.randn(B, T_c, D) for _ in range(L + 1))
         mask = torch.ones(B, T_c, dtype=torch.long)
