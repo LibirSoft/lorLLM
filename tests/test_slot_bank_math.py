@@ -365,6 +365,7 @@ class TestSlotBankMath(unittest.TestCase):
             num_write_queries=6,
             per_layer_film=True,
             erase_key_dim=16,
+            erase_key_value_free=True,
             use_intra_dedup=False,
         )
         v3_cfg = WriterConfig(
