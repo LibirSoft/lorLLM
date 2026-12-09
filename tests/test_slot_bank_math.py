@@ -640,12 +640,31 @@ class TestSlotBankMath(unittest.TestCase):
                 ),
                 f"Zero/missing grad for {attr}",
             )
-        for temp_name in ("router_log_temp", "key_router_log_temp"):
-            p = getattr(w_fresh, temp_name)
-            self.assertIsNotNone(p)
-            self.assertIsNotNone(p.grad)
-            self.assertTrue(torch.isfinite(p.grad).all().item())
-            self.assertGreater(float(p.grad.abs().sum().item()), 0.0)
+        # On a fresh writer key_router_*_proj are zero-init so q_key_delta=0 at step 0;
+        # router_log_temp gets immediate gradient, and key_router_log_temp gets gradient
+        # as soon as key_router_*_proj are non-zero (step 1+ or v3 warmstart).
+        self.assertIsNotNone(w_fresh.router_log_temp)
+        self.assertIsNotNone(w_fresh.router_log_temp.grad)
+        self.assertTrue(torch.isfinite(w_fresh.router_log_temp.grad).all().item())
+        self.assertGreater(float(w_fresh.router_log_temp.grad.abs().sum().item()), 0.0)
+        self.assertIsNotNone(w_fresh.key_router_log_temp)
+        self.assertIsNotNone(w_fresh.key_router_log_temp.grad)
+        self.assertTrue(torch.isfinite(w_fresh.key_router_log_temp.grad).all().item())
+
+        with torch.no_grad():
+            w_fresh.key_router_q_proj.weight.normal_(std=0.1)
+        w_fresh.zero_grad()
+        m_warm = w_fresh(
+            tuple(torch.randn(B, T_c, D) for _ in range(L + 1)), mask
+        )
+        warm_loss = (
+            sum((st.A ** 2).sum() + (st.B ** 2).sum() for st in m_warm.layers.values())
+            + m_warm.key_attn_entropy_loss
+        )
+        warm_loss.backward()
+        self.assertGreater(
+            float(w_fresh.key_router_log_temp.grad.abs().sum().item()), 0.0
+        )
 
 
 if __name__ == "__main__":
