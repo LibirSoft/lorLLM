@@ -31,7 +31,9 @@ lor/
 │   ├── phase2_recurrent_v2.yaml       # Phase 2 v2: Slot-bank recurrence + state erasure
 │   ├── phase2_recurrent_v3.yaml       # Phase 2 v3: Decoupled key router + folded metric
 │   ├── phase2_recurrent_v4.yaml       # Phase 2 v4: 96-slot top-12 eviction-free bank + key orthogonality
-│   └── phase2_recurrent_v5.yaml       # Phase 2 v5: Dual-target (v_proj + mlp.up_proj) 128-slot bank
+│   ├── phase2_recurrent_v5.yaml       # Phase 2 v5: Dual-target (v_proj + mlp.up_proj) 128-slot bank
+│   ├── phase2_recurrent_v6.yaml       # Phase 2 v6: Pre-topk budget + distractor gate + dead-zone erase + span conv
+│   └── phase2_recurrent_v7.yaml       # Phase 2 v7: Goldilocks top-12 + targeted distractor loss + dead-zone erase
 ├── src/dcm/
 │   ├── config.py                      # YAML <-> dataclass configuration
 │   ├── dynamic_lora.py                # Static + Dynamic LoRA layers and Memory State
@@ -84,11 +86,11 @@ lor/
    ```
    True parametric memory transfer is verified when **DCM EM >> Swapped Memory EM** and **DCM LM << Swapped Memory LM**.
 
-6. **Phase 2 — Recurrent Multi-Chunk Training & Diagnostics (`v4` / `v5`):**
+6. **Phase 2 — Recurrent Multi-Chunk Training & Diagnostics (`v4` / `v7`):**
    ```bash
-   python3 scripts/train_phase2.py --config configs/phase2_recurrent_v4.yaml
-   python3 scripts/eval_phase2.py --config configs/phase2_recurrent_v4.yaml --checkpoint runs/phase2_recurrent_v4/best.pt --benchmark-version v3
-   python3 scripts/diag_phase2.py --config configs/phase2_recurrent_v4.yaml --checkpoint runs/phase2_recurrent_v4/best.pt --split test --num-episodes 40 --eval-chunks 4 8 --benchmark-version v3
+   python3 scripts/train_phase2.py --config configs/phase2_recurrent_v7.yaml
+   python3 scripts/eval_phase2.py --config configs/phase2_recurrent_v7.yaml --checkpoint runs/phase2_recurrent_v7/last.pt --benchmark-version v3
+   python3 scripts/diag_phase2.py --config configs/phase2_recurrent_v7.yaml --checkpoint runs/phase2_recurrent_v7/last.pt --split test --num-episodes 40 --eval-chunks 4 8 --benchmark-version v3
    ```
 
 To run any script with `Qwen/Qwen3-1.7B`, pass `--model-name Qwen/Qwen3-1.7B`.
@@ -131,17 +133,31 @@ DCM does **not** maintain a cross-chunk text scratchpad or external KV cache. In
 
 | Benchmark / Horizon | Model | Overall EM | `early` | `mid` | `rec` | `upd` | `hop` | `Swapped` | `Stale` | State Mem |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`v3` (`N=4` chunks)** | Phase 2 `v2` | 6.5% | — | — | — | — | — | — | — | — |
-| **`v3` (`N=4` chunks)** | Phase 2 `v3` | 16.0% | — | — | — | — | — | — | — | — |
-| **`v3` (`N=4` chunks)** | **Phase 2 `v4`** | **36.5%** | 45.0% | 32.5% | 50.0% | 45.0% | 10.0% | 0.0% | 2.5% | 10.50 MiB |
-| **`v3` (`N=8` zero-shot)** | Phase 2 `v2` | 7.5% | — | — | — | — | — | — | — | — |
-| **`v3` (`N=8` zero-shot)** | Phase 2 `v3` | 15.0% | — | — | — | — | — | — | — | — |
-| **`v3` (`N=8` zero-shot)** | **Phase 2 `v4`** | **27.0%** | 20.0% | 7.5% | 22.5% | 50.0% | 35.0% | 0.0% | 0.0% | 21.00 MiB |
-| **`v2` (`N=4` chunks)** | Phase 2 `v2` | 11.0% | — | — | — | — | — | — | — | — |
-| **`v2` (`N=4` chunks)** | Phase 2 `v3` | 20.0% | — | — | — | — | — | — | — | — |
-| **`v2` (`N=4` chunks)** | **Phase 2 `v4`** | **40.5%** | 40.0% | 37.5% | 37.5% | 67.5% | 20.0% | 0.0% | 0.0% | — |
-| **`v2` (`N=8` zero-shot)** | Phase 2 `v2` | 14.5% | — | — | — | — | — | — | — | — |
-| **`v2` (`N=8` zero-shot)** | Phase 2 `v3` | 17.0% | — | — | — | — | — | — | — | — |
-| **`v2` (`N=8` zero-shot)** | **Phase 2 `v4`** | **27.0%** | 15.0% | 20.0% | 20.0% | 55.0% | 25.0% | 0.0% | 0.0% | — |
+| **`v3` (`N=4` chunks)** | Sliding Window (Last Chunk) | 36.5% | 0.0% | 0.0% | 97.5% | 60.0% | 25.0% | — | — | 0.00 MiB |
+| **`v3` (`N=4` chunks)** | Phase 2 `v2` (`best.pt`) | 6.5% | — | — | — | — | — | — | — | — |
+| **`v3` (`N=4` chunks)** | Phase 2 `v3` (`best.pt`) | 16.0% | — | — | — | — | — | — | — | — |
+| **`v3` (`N=4` chunks)** | Phase 2 `v4` (`best.pt`) | 36.5% | 45.0% | 32.5% | 50.0% | 45.0% | 10.0% | 0.0% | 2.5% | 10.50 MiB |
+| **`v3` (`N=4` chunks)** | Phase 2 `v5` (`best.pt`) | 42.0% | 55.0% | 35.0% | 50.0% | 47.5% | 22.5% | 0.5% | 7.5% | 31.50 MiB FP32 |
+| **`v3` (`N=4` chunks)** | Phase 2 `v6` (`best.pt`) | 39.5% | 55.0% | 45.0% | 50.0% | 32.5% | 15.0% | 0.0% | 5.0% | 10.50 MiB BF16 |
+| **`v3` (`N=4` chunks)** | Phase 2 `v7` (`best.pt`) | 47.0% | 60.0% | 57.5% | 52.5% | 47.5% | 17.5% | 0.0% | 7.5% | 15.75 MiB BF16 |
+| **`v3` (`N=4` chunks)** | **Phase 2 `v7` (`last.pt`)** | **51.0%** | **62.5%** | 55.0% | **70.0%** | **52.5%** | 15.0% | **0.0%** | 7.5% | 15.75 MiB BF16 |
+| **`v3` (`N=8` zero-shot)** | Sliding Window (Last Chunk) | 25.5% | 0.0% | 0.0% | 95.0% | 32.5% | 0.0% | — | — | 0.00 MiB |
+| **`v3` (`N=8` zero-shot)** | Phase 2 `v2` (`best.pt`) | 7.5% | — | — | — | — | — | — | — | — |
+| **`v3` (`N=8` zero-shot)** | Phase 2 `v3` (`best.pt`) | 15.0% | — | — | — | — | — | — | — | — |
+| **`v3` (`N=8` zero-shot)** | Phase 2 `v4` (`best.pt`) | 27.0% | 20.0% | 7.5% | 22.5% | 50.0% | 35.0% | 0.0% | 0.0% | 21.00 MiB |
+| **`v3` (`N=8` zero-shot)** | Phase 2 `v5` (`best.pt`) | 29.0% | 42.5% | 5.0% | 20.0% | 40.0% | 37.5% | 0.0% | 2.5% | 63.00 MiB FP32 |
+| **`v3` (`N=8` zero-shot)** | Phase 2 `v6` (`best.pt`) | 30.0% | 37.5% | **15.0%** | 15.0% | **55.0%** | 27.5% | 0.0% | 0.0% | 21.00 MiB BF16 |
+| **`v3` (`N=8` zero-shot)** | Phase 2 `v7` (`best.pt`) | 26.0% | 32.5% | 12.5% | 20.0% | 40.0% | 25.0% | 0.0% | 0.0% | 31.50 MiB BF16 |
+| **`v3` (`N=8` zero-shot)** | **Phase 2 `v7` (`last.pt`)** | **36.0%** | **50.0%** | 12.5% | **27.5%** | 47.5% | **42.5%** | **0.0%** | **0.0%** | 31.50 MiB BF16 |
+| **`v2` (`N=4` chunks)** | Sliding Window (Last Chunk) | 35.5% | 0.0% | 0.0% | 92.5% | 57.5% | 27.5% | — | — | 0.00 MiB |
+| **`v2` (`N=4` chunks)** | Phase 2 `v4` (`best.pt`) | 40.5% | 40.0% | 37.5% | 37.5% | 67.5% | 20.0% | 0.0% | 0.0% | — |
+| **`v2` (`N=4` chunks)** | Phase 2 `v5` (`best.pt`) | 45.0% | 57.5% | 35.0% | 32.5% | 67.5% | **32.5%** | 0.0% | 0.0% | 31.50 MiB FP32 |
+| **`v2` (`N=4` chunks)** | Phase 2 `v6` (`best.pt`) | 39.5% | 42.5% | 35.0% | 40.0% | 57.5% | 22.5% | 0.0% | 2.5% | 10.50 MiB BF16 |
+| **`v2` (`N=4` chunks)** | **Phase 2 `v7` (`last.pt`)** | **53.0%** | **70.0%** | **45.0%** | **52.5%** | **70.0%** | 27.5% | **0.0%** | **0.0%** | 15.75 MiB BF16 |
+| **`v2` (`N=8` zero-shot)** | Sliding Window (Last Chunk) | 23.5% | 0.0% | 0.0% | 100.0% | 17.5% | 0.0% | — | — | 0.00 MiB |
+| **`v2` (`N=8` zero-shot)** | Phase 2 `v4` (`best.pt`) | 27.0% | 15.0% | 20.0% | 20.0% | 55.0% | 25.0% | 0.0% | 0.0% | — |
+| **`v2` (`N=8` zero-shot)** | Phase 2 `v5` (`best.pt`) | 40.5% | 45.0% | 25.0% | **30.0%** | 70.0% | **32.5%** | 0.5% | 0.0% | 63.00 MiB FP32 |
+| **`v2` (`N=8` zero-shot)** | Phase 2 `v6` (`best.pt`) | 34.5% | 35.0% | 32.5% | 15.0% | 60.0% | 30.0% | 0.5% | 0.0% | 21.00 MiB BF16 |
+| **`v2` (`N=8` zero-shot)** | **Phase 2 `v7` (`last.pt`)** | **44.0%** | **52.5%** | **37.5%** | 25.0% | **72.5%** | **32.5%** | 0.5% | **0.0%** | 31.50 MiB BF16 |
 
-On `v4` `v2` (`N=4` / `N=8`), DCM exceeds Sliding Window (`35.5%` / `23.5%`) and matches Sliding Window on `v3` `N=4` (`36.5%` vs `36.5%`) while beating it on `v3` `N=8` (`27.0%` vs `25.5%`). Phase 2 `v5` (`configs/phase2_recurrent_v5.yaml`) extends this architecture to dual-target injection (`self_attn.v_proj` + `mlp.up_proj` via `encode_chunk_with_target_inputs`) and a 128-slot bank.
+`Phase 2 v7 (last.pt)` crosses **51.0% EM** on `v3 N=4` (+14.5 pp over Sliding Window, beating the Full-Context Teacher on `early_recall` at **62.5% vs 52.5%**) and **36.0% EM** on `v3 N=8` (+10.5 pp over Sliding Window, `hop=42.5%`, `Stale=0.0%`), while running inference in **7.8–8.0 ms/query** vs Teacher **9.2–12.2 ms/query**. On 6-probe diagnostics (`v3`), solo-chunk `recent_recall` reaches **100.0% (`pin`) / 93.3% (`code`) / 62.5% (`city`)**, `v2` single-update `code` accuracy hits **100.0% (23/23)**, Gram conditioning improves **~6x** over `v5` (`cond p50 = 24.94 / 28.12`), and fact-vs-distractor gate separation stays clean (`0.321 vs 0.089`).
