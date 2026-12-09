@@ -74,6 +74,12 @@ class WriterConfig:
     gate_bimodal_weight: float = 0.0
     key_metric_gain_init_std: float = 0.0
     key_ridge_floor: float = 0.02
+    write_budget_pre_topk: bool = False
+    distractor_gate_weight: float = 0.0
+    erase_deadzone_margin: float = 0.0
+    erase_use_projected_keys: bool = False
+    erase_collateral_weight: float = 0.0
+    val_span_conv_kernel: int = 0
 
 
 @dataclass
@@ -128,6 +134,11 @@ class TrainConfig:
     random_intermediate_chunk: bool = False
     max_new_tokens: int = 32
     seed: int = 42
+    gate_bias_shift_on_warmstart: float = 0.0
+    override_erase_params_on_warmstart: bool = False
+    tail_token_weight: float = 1.0
+    eos_token_weight: float = 1.0
+    val_n8_samples: int = 0
 
 
 @dataclass

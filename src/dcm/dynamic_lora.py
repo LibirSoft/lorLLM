@@ -53,6 +53,8 @@ class DynamicMemoryState:
         key_orth_loss: Optional[torch.Tensor] = None,
         key_attn_entropy_loss: Optional[torch.Tensor] = None,
         gate_bimodal_loss: Optional[torch.Tensor] = None,
+        distractor_gate_loss: Optional[torch.Tensor] = None,
+        erase_collateral_loss: Optional[torch.Tensor] = None,
     ) -> None:
         self.layers: dict[str, DynamicLayerState] = layers or {}
         self.write_sparsity: Optional[torch.Tensor] = write_sparsity
@@ -61,6 +63,8 @@ class DynamicMemoryState:
         self.key_orth_loss: Optional[torch.Tensor] = key_orth_loss
         self.key_attn_entropy_loss: Optional[torch.Tensor] = key_attn_entropy_loss
         self.gate_bimodal_loss: Optional[torch.Tensor] = gate_bimodal_loss
+        self.distractor_gate_loss: Optional[torch.Tensor] = distractor_gate_loss
+        self.erase_collateral_loss: Optional[torch.Tensor] = erase_collateral_loss
 
     @property
     def num_layers(self) -> int:
@@ -108,6 +112,12 @@ class DynamicMemoryState:
             gate_bimodal_loss=self.gate_bimodal_loss.detach()
             if self.gate_bimodal_loss is not None
             else None,
+            distractor_gate_loss=self.distractor_gate_loss.detach()
+            if self.distractor_gate_loss is not None
+            else None,
+            erase_collateral_loss=self.erase_collateral_loss.detach()
+            if self.erase_collateral_loss is not None
+            else None,
         )
 
     def to(
@@ -154,6 +164,12 @@ class DynamicMemoryState:
             else None,
             gate_bimodal_loss=self.gate_bimodal_loss.to(device=device)
             if self.gate_bimodal_loss is not None
+            else None,
+            distractor_gate_loss=self.distractor_gate_loss.to(device=device)
+            if self.distractor_gate_loss is not None
+            else None,
+            erase_collateral_loss=self.erase_collateral_loss.to(device=device)
+            if self.erase_collateral_loss is not None
             else None,
         )
 
@@ -208,6 +224,8 @@ class DynamicMemoryState:
             key_orth_loss=self.key_orth_loss,
             key_attn_entropy_loss=self.key_attn_entropy_loss,
             gate_bimodal_loss=self.gate_bimodal_loss,
+            distractor_gate_loss=self.distractor_gate_loss,
+            erase_collateral_loss=self.erase_collateral_loss,
         )
 
     def roll_batch(self, shift: int = 1) -> "DynamicMemoryState":
@@ -240,6 +258,8 @@ class DynamicMemoryState:
             key_orth_loss=self.key_orth_loss,
             key_attn_entropy_loss=self.key_attn_entropy_loss,
             gate_bimodal_loss=self.gate_bimodal_loss,
+            distractor_gate_loss=self.distractor_gate_loss,
+            erase_collateral_loss=self.erase_collateral_loss,
         )
 
 

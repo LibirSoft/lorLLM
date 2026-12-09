@@ -88,6 +88,9 @@ def compute_distillation_loss_from_topk(
     lambda_lm: float = 1.0,
     temperature: float = 1.0,
     confidence_gated_kd: bool = False,
+    tail_token_weight: float = 1.0,
+    eos_token_weight: float = 1.0,
+    eos_token_id: Optional[int] = None,
 ) -> tuple[torch.Tensor, dict[str, float]]:
     """Compute top-k KL distillation + NTP loss from pre-extracted Teacher top-k tensors."""
     s_shift_logits = student_logits[:, :-1, :]
@@ -100,7 +103,26 @@ def compute_distillation_loss_from_topk(
     if s_valid.shape[0] == 0:
         raise ValueError("Student batch contains zero valid target tokens.")
 
-    lm_loss = F.cross_entropy(s_valid.float(), target_ids)
+    use_tok_weights = float(tail_token_weight) != 1.0 or float(eos_token_weight) != 1.0
+    if use_tok_weights:
+        prev_valid = torch.cat(
+            [torch.zeros_like(s_mask[:, :1]), s_mask[:, :-1]], dim=1
+        )
+        is_cont = prev_valid[s_mask]
+        is_eos = (
+            target_ids == int(eos_token_id)
+            if eos_token_id is not None
+            else torch.zeros_like(target_ids, dtype=torch.bool)
+        )
+        tok_w = torch.ones_like(target_ids, dtype=torch.float32)
+        tok_w = torch.where(is_cont & (~is_eos), float(tail_token_weight), tok_w)
+        tok_w = torch.where(is_eos, float(eos_token_weight), tok_w)
+        tok_w = tok_w / tok_w.mean().clamp_min(1e-6)
+        lm_per_tok = F.cross_entropy(s_valid.float(), target_ids, reduction="none")
+        lm_loss = (lm_per_tok * tok_w).mean()
+    else:
+        tok_w = None
+        lm_loss = F.cross_entropy(s_valid.float(), target_ids)
 
     kd_keep_ratio = 1.0
     if (
@@ -127,10 +149,18 @@ def compute_distillation_loss_from_topk(
                 F.softmax(t_top / temp, dim=-1),
                 reduction="none",
             ).sum(dim=-1)
+            kl_weight = kd_mask * tok_w if tok_w is not None else kd_mask
             kd_loss = (
-                (kl_per_tok * kd_mask).sum() / max(1, target_ids.shape[0])
+                (kl_per_tok * kl_weight).sum() / max(1, target_ids.shape[0])
             ) * (temp * temp)
             kd_keep_ratio = float(kd_mask.mean().item())
+        elif tok_w is not None:
+            kl_per_tok = F.kl_div(
+                F.log_softmax(s_top / temp, dim=-1),
+                F.softmax(t_top / temp, dim=-1),
+                reduction="none",
+            ).sum(dim=-1)
+            kd_loss = (kl_per_tok * tok_w).mean() * (temp * temp)
         else:
             kd_loss = F.kl_div(
                 F.log_softmax(s_top / temp, dim=-1),

@@ -783,6 +783,115 @@ class TestSlotBankMath(unittest.TestCase):
                     f"All-zero grad for {p_dict_name}[{hk}]",
                 )
 
+    def test_v6_deadzone_erase_span_conv_budget_and_tail_weights(self) -> None:
+        import math
+        import torch
+
+        from dcm.config import WriterConfig
+        from dcm.dynamic_lora import TargetModuleSpec
+        from dcm.losses import compute_distillation_loss_from_topk
+        from dcm.memory_writer import DirectKVMemoryWriter
+
+        torch.manual_seed(77)
+        B, T_c, D, L = 2, 10, 16, 2
+        specs = [
+            TargetModuleSpec(
+                name=f"model.layers.{i}.self_attn.v_proj",
+                layer_idx=i,
+                suffix="self_attn.v_proj",
+                in_features=D,
+                out_features=D,
+            )
+            for i in range(L)
+        ]
+
+        # (a) val_span_conv zero-init preserves step-0 output bit-for-bit.
+        base_cfg = WriterConfig(
+            writer_type="direct_kv",
+            writer_dim=16,
+            num_heads=4,
+            bidir_chunk_layers=0,
+            whitened_keys=True,
+            recurrence_mode="slot_bank",
+            num_write_queries=8,
+            chunk_write_topk=4,
+            erase_key_dim=8,
+            erase_key_value_free=True,
+            erase_theta_init=0.78,
+            erase_tau_init=14.0,
+            erase_deadzone_margin=0.12,
+            erase_use_projected_keys=True,
+            erase_collateral_weight=0.04,
+            write_budget_pre_topk=True,
+            write_budget_target=3.0,
+            write_budget_weight=0.03,
+            distractor_gate_weight=0.15,
+            folded_key_metric_rank=4,
+            decoupled_key_router=True,
+            val_span_conv_kernel=0,
+        )
+        span_cfg = WriterConfig(
+            **{**base_cfg.__dict__, "val_span_conv_kernel": 5}
+        )
+        torch.manual_seed(99)
+        w_no_conv = DirectKVMemoryWriter(D, L, specs, dynamic_rank=32, dynamic_mode="dynamic_ab", writer_cfg=base_cfg)
+        torch.manual_seed(99)
+        w_with_conv = DirectKVMemoryWriter(D, L, specs, dynamic_rank=32, dynamic_mode="dynamic_ab", writer_cfg=span_cfg)
+
+        hs = tuple(torch.randn(B, T_c, D) for _ in range(L + 1))
+        mask = torch.ones(B, T_c, dtype=torch.long)
+        is_dist = torch.tensor([True, False], dtype=torch.bool)
+        mem0 = w_no_conv(hs, mask, is_pure_distractor=is_dist)
+        mem1 = w_with_conv(hs, mask, is_pure_distractor=is_dist)
+        self.assertTrue(torch.allclose(mem0.layers[specs[0].name].B, mem1.layers[specs[0].name].B, atol=1e-6))
+
+        # (b) Dead-zone erase yields exact 0.0 for sim <= theta - margin.
+        theta = torch.tensor(0.78)
+        tau = torch.tensor(14.0)
+        sims = torch.tensor([0.20, 0.50, 0.66, 0.78, 0.90])
+        gated = w_with_conv._deadzone_erase_gate(sims, theta, tau)
+        self.assertEqual(float(gated[0].item()), 0.0)
+        self.assertEqual(float(gated[1].item()), 0.0)
+        self.assertEqual(float(gated[2].item()), 0.0)
+        self.assertGreater(float(gated[3].item()), 0.3)
+        self.assertGreater(float(gated[4].item()), 0.8)
+
+        # (c) Second step produces finite & differentiable v6 losses (budget, distractor, collateral).
+        hs2 = tuple(torch.randn(B, T_c, D) for _ in range(L + 1))
+        mem2 = w_with_conv(hs2, mask, prev_memory=mem1, is_pure_distractor=torch.tensor([False, True]))
+        for t in (mem2.write_budget_loss, mem2.distractor_gate_loss, mem2.erase_collateral_loss):
+            self.assertIsNotNone(t)
+            self.assertTrue(torch.isfinite(t).all().item())
+        loss = (
+            sum((st.A ** 2).sum() + (st.B ** 2).sum() for st in mem2.layers.values())
+            + mem2.write_budget_loss
+            + mem2.distractor_gate_loss
+            + mem2.erase_collateral_loss
+        )
+        loss.backward()
+        self.assertTrue(
+            all(p.grad is not None and torch.isfinite(p.grad).all().item() for p in w_with_conv.parameters() if p.grad is not None)
+        )
+
+        # (d) tail_token_weight / eos_token_weight upweight continuation tokens cleanly.
+        V, eos_id = 12, 11
+        logits = torch.randn(1, 6, V, requires_grad=True)
+        labels = torch.tensor([[-100, -100, 3, 4, 5, eos_id]], dtype=torch.long)
+        t_vals = torch.randn(4, 4)
+        t_idx = torch.randint(0, V, (4, 4))
+        t_tgt = torch.tensor([3, 4, 5, eos_id], dtype=torch.long)
+        l_tail, _ = compute_distillation_loss_from_topk(
+            logits, labels, t_vals, t_idx, t_tgt,
+            tail_token_weight=2.0, eos_token_weight=0.5, eos_token_id=eos_id,
+        )
+        l_tail.backward()
+        g_norm_tok1 = float(logits.grad[0, 1].abs().sum().item())
+        g_norm_tok2 = float(logits.grad[0, 2].abs().sum().item())
+        g_norm_eos = float(logits.grad[0, 4].abs().sum().item())
+        self.assertGreater(g_norm_tok1, 0.0)
+        self.assertGreater(g_norm_tok2, 0.0)
+        self.assertGreater(g_norm_eos, 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

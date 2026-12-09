@@ -126,6 +126,7 @@ class MultiChunkEpisode:
     intermediate_qas: list[EpisodeQA]
     final_qas: list[EpisodeQA]
     source: str = "synthetic"
+    pure_distractor_chunks: tuple[int, ...] = ()
 
 
 def _kv_sentence(
@@ -471,6 +472,23 @@ def generate_multi_chunk_episode(
                 eval_chunk=intermediate_eval_chunk,
             )
         )
+        if extra_mid_qa:
+            mid_before = [r for r in mid_records if r[0] < intermediate_eval_chunk]
+            if mid_before:
+                m_c, m_name, m_city, m_code, m_pin = rng.choice(mid_before)
+                m_kind = _pick_attr_kind(rng, city_attr_prob)
+                intermediate_qas.append(
+                    _make_kv_qa(
+                        m_name,
+                        m_city,
+                        m_code,
+                        m_pin,
+                        kind=m_kind,
+                        task_type="mid_recall",
+                        source_chunk=m_c,
+                        eval_chunk=intermediate_eval_chunk,
+                    )
+                )
 
     final_qas = [early_final_qa, recent_final_qa, upd_final_qa, hop_final_qa]
     if extra_hop_final_qa is not None:
@@ -520,6 +538,9 @@ def generate_multi_chunk_episode(
         intermediate_qas=intermediate_qas,
         final_qas=final_qas,
         source="synthetic",
+        pure_distractor_chunks=(pure_distractor_chunk,)
+        if pure_distractor_chunk is not None
+        else (),
     )
 
 
@@ -857,6 +878,7 @@ class DCMMultiChunkCollator:
 
         chunk_input_ids_list: list[torch.Tensor] = []
         chunk_attention_mask_list: list[torch.Tensor] = []
+        is_pure_distractor_list: list[torch.Tensor] = []
         for t in range(num_chunks):
             seqs = []
             for ep in batch:
@@ -867,6 +889,11 @@ class DCMMultiChunkCollator:
             c_tensor, c_mask = self._pad_batch(seqs, self.pad_id, left_pad=False)
             chunk_input_ids_list.append(c_tensor)
             chunk_attention_mask_list.append(c_mask)
+            is_pure_distractor_list.append(
+                torch.tensor(
+                    [t in ep.pure_distractor_chunks for ep in batch], dtype=torch.bool
+                )
+            )
 
         # Pad per-episode QA counts to uniform counts if needed (slice first min count).
         min_final_q = min(len(ep.final_qas) for ep in batch)
@@ -894,6 +921,7 @@ class DCMMultiChunkCollator:
             "num_chunks": num_chunks,
             "chunk_input_ids": chunk_input_ids_list,
             "chunk_attention_mask": chunk_attention_mask_list,
+            "is_pure_distractor": is_pure_distractor_list,
             "final_q_per_ep": min_final_q,
             "final": final_block,
             "inter_q_per_ep": min_inter_q,

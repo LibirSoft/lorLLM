@@ -240,6 +240,28 @@ def main() -> None:
             print(
                 f"[Phase 2] Overrode b_gates bias to {cfg.writer.gate_init_bias:.2f} (kept learned weights)"
             )
+        if cfg.train.gate_bias_shift_on_warmstart != 0.0 and hasattr(
+            dcm.writer, "b_gates"
+        ):
+            for gate in dcm.writer.b_gates.values():
+                gate.bias.data.add_(float(cfg.train.gate_bias_shift_on_warmstart))
+            print(
+                f"[Phase 2] Shifted b_gates bias by {cfg.train.gate_bias_shift_on_warmstart:+.2f} (kept learned weights)"
+            )
+        if cfg.train.override_erase_params_on_warmstart and hasattr(
+            dcm.writer, "erase_theta_logits"
+        ):
+            theta_c = min(max(float(cfg.writer.erase_theta_init), 0.05), 0.95)
+            tau_c = max(1.1, float(cfg.writer.erase_tau_init))
+            th_logit = math.log(theta_c / (1.0 - theta_c))
+            tau_logit = math.log(math.expm1(tau_c - 1.0))
+            for param in dcm.writer.erase_theta_logits.values():
+                param.data.fill_(th_logit)
+            for param in dcm.writer.erase_tau_logits.values():
+                param.data.fill_(tau_logit)
+            print(
+                f"[Phase 2] Overrode erase params on warm-start: theta={theta_c:.2f}, tau={tau_c:.2f}"
+            )
 
     trainable = dcm.trainable_parameters()
     num_trainable = sum(p.numel() for p in trainable)
@@ -277,14 +299,50 @@ def main() -> None:
         benchmark_version=cfg.data.benchmark_version,
     )
 
+    val_episodes_n8 = None
+    if cfg.train.val_n8_samples > 0:
+        val_episodes_n8 = generate_multi_chunk_episodes(
+            split="val",
+            num_episodes=cfg.train.val_n8_samples,
+            num_chunks=8,
+            seed=cfg.data.seed,
+            intermediate_eval_chunk=inter_step,
+            distractors_per_chunk=cfg.data.distractor_sentences,
+            benchmark_version=cfg.data.benchmark_version,
+        )
+
+    def _split_decay(named_params, lr_val: float) -> list[dict]:
+        decay_p = []
+        no_decay_p = []
+        for name, param in named_params:
+            if not param.requires_grad:
+                continue
+            if param.ndim <= 1 or name.endswith(".bias") or "norm" in name.lower():
+                no_decay_p.append(param)
+            else:
+                decay_p.append(param)
+        groups = []
+        if decay_p:
+            groups.append({"params": decay_p, "lr": lr_val, "weight_decay": cfg.train.weight_decay})
+        if no_decay_p:
+            groups.append({"params": no_decay_p, "lr": lr_val, "weight_decay": 0.0})
+        return groups
+
     if cfg.train.writer_lr is not None:
-        raw_groups = [
-            {"params": dcm.adapter_parameters(), "lr": cfg.train.lr},
-            {"params": dcm.writer_parameters(), "lr": cfg.train.writer_lr},
+        adapter_named = [
+            (n, p) for n, p in dcm.named_parameters() if p.requires_grad and not n.startswith("writer.")
         ]
-        param_groups = [g for g in raw_groups if len(g["params"]) > 0]
+        writer_named = [
+            (n, p) for n, p in dcm.named_parameters() if p.requires_grad and n.startswith("writer.")
+        ]
+        param_groups = _split_decay(adapter_named, cfg.train.lr) + _split_decay(
+            writer_named, cfg.train.writer_lr
+        )
     else:
-        param_groups = [{"params": trainable, "lr": cfg.train.lr}]
+        param_groups = _split_decay(
+            [(n, p) for n, p in dcm.named_parameters() if p.requires_grad],
+            cfg.train.lr,
+        )
 
     optimizer = torch.optim.AdamW(
         param_groups, lr=cfg.train.lr, weight_decay=cfg.train.weight_decay
@@ -307,6 +365,8 @@ def main() -> None:
         "key_orth": 0.0,
         "key_ent": 0.0,
         "bimodal": 0.0,
+        "distractor_gate": 0.0,
+        "erase_collat": 0.0,
     }
     cap_choices = cfg.writer.capacity_dropout_choices or [cfg.lora.dynamic_rank]
     top_k = cfg.train.kd_top_k or 256
@@ -347,12 +407,19 @@ def main() -> None:
         orth_vals: list[torch.Tensor] = []
         ent_vals: list[torch.Tensor] = []
         bimodal_vals: list[torch.Tensor] = []
+        dg_vals: list[torch.Tensor] = []
+        ec_vals: list[torch.Tensor] = []
 
         for t in range(n_chunks):
             c_ids = batch["chunk_input_ids"][t].to(device)
             c_mask = batch["chunk_attention_mask"][t].to(device)
+            c_dist = batch["is_pure_distractor"][t].to(device)
             mem = dcm.write_memory(
-                c_ids, c_mask, prev_memory=mem, capacity_limit=cap_limit
+                c_ids,
+                c_mask,
+                prev_memory=mem,
+                capacity_limit=cap_limit,
+                is_pure_distractor=c_dist,
             )
             if mem.write_sparsity is not None:
                 sparsity_vals.append(mem.write_sparsity)
@@ -366,6 +433,10 @@ def main() -> None:
                 ent_vals.append(mem.key_attn_entropy_loss)
             if mem.gate_bimodal_loss is not None:
                 bimodal_vals.append(mem.gate_bimodal_loss)
+            if mem.distractor_gate_loss is not None:
+                dg_vals.append(mem.distractor_gate_loss)
+            if mem.erase_collateral_loss is not None:
+                ec_vals.append(mem.erase_collateral_loss)
 
             if (t + 1) == step_inter and batch["inter"] is not None:
                 inter = batch["inter"]
@@ -392,6 +463,9 @@ def main() -> None:
                     lambda_lm=cfg.train.lambda_lm,
                     temperature=cfg.train.kd_temperature,
                     confidence_gated_kd=cfg.train.confidence_gated_kd,
+                    tail_token_weight=cfg.train.tail_token_weight,
+                    eos_token_weight=cfg.train.eos_token_weight,
+                    eos_token_id=tokenizer.eos_token_id,
                 )
 
         assert mem is not None
@@ -419,6 +493,9 @@ def main() -> None:
             lambda_lm=cfg.train.lambda_lm,
             temperature=cfg.train.kd_temperature,
             confidence_gated_kd=cfg.train.confidence_gated_kd,
+            tail_token_weight=cfg.train.tail_token_weight,
+            eos_token_weight=cfg.train.eos_token_weight,
+            eos_token_id=tokenizer.eos_token_id,
         )
 
         total_loss = final_loss
@@ -442,6 +519,12 @@ def main() -> None:
         mean_bm = torch.stack(bimodal_vals).mean() if bimodal_vals else final_loss.new_zeros(())
         if cfg.writer.gate_bimodal_weight > 0.0 and bimodal_vals:
             total_loss = total_loss + float(cfg.writer.gate_bimodal_weight) * mean_bm
+        mean_dg = torch.stack(dg_vals).mean() if dg_vals else final_loss.new_zeros(())
+        if cfg.writer.distractor_gate_weight > 0.0 and dg_vals:
+            total_loss = total_loss + float(cfg.writer.distractor_gate_weight) * mean_dg
+        mean_ec = torch.stack(ec_vals).mean() if ec_vals else final_loss.new_zeros(())
+        if cfg.writer.erase_collateral_weight > 0.0 and ec_vals:
+            total_loss = total_loss + float(cfg.writer.erase_collateral_weight) * mean_ec
 
         (total_loss / cfg.train.grad_accum_steps).backward()
         accum_counter += 1
@@ -454,6 +537,8 @@ def main() -> None:
         running["key_orth"] += float(mean_ko.detach().item()) / cfg.train.grad_accum_steps
         running["key_ent"] += float(mean_ke.detach().item()) / cfg.train.grad_accum_steps
         running["bimodal"] += float(mean_bm.detach().item()) / cfg.train.grad_accum_steps
+        running["distractor_gate"] += float(mean_dg.detach().item()) / cfg.train.grad_accum_steps
+        running["erase_collat"] += float(mean_ec.detach().item()) / cfg.train.grad_accum_steps
 
         if accum_counter < cfg.train.grad_accum_steps:
             continue
@@ -494,6 +579,8 @@ def main() -> None:
             "key_orth": 0.0,
             "key_ent": 0.0,
             "bimodal": 0.0,
+            "distractor_gate": 0.0,
+            "erase_collat": 0.0,
         }
 
         if global_step % cfg.train.eval_every == 0 or global_step == cfg.train.max_steps:
@@ -511,18 +598,38 @@ def main() -> None:
                 f"Teacher={val_m['val_teacher_em']*100:.1f}% | "
                 f"LM={val_m['val_dcm_lm_loss']:.4f}"
             )
+            score_em = val_m["val_dcm_em"]
+            score_loss = val_m["val_dcm_lm_loss"]
+            if val_episodes_n8 is not None:
+                val_m8 = evaluate_validation(
+                    dcm, tokenizer, val_episodes_n8, collator, cfg.train.max_new_tokens, device
+                )
+                print(
+                    f"[Eval N=8 @ step {global_step}] "
+                    f"DCM_EM={val_m8['val_dcm_em']*100:.1f}% | "
+                    f"early={val_m8.get('val_early_recall_em', 0.0)*100:.1f}% | "
+                    f"mid={val_m8.get('val_mid_recall_em', 0.0)*100:.1f}% | "
+                    f"upd={val_m8.get('val_cross_chunk_update_em', 0.0)*100:.1f}% | "
+                    f"hop={val_m8.get('val_cross_chunk_multihop_em', 0.0)*100:.1f}% | "
+                    f"LM={val_m8['val_dcm_lm_loss']:.4f}"
+                )
+                for k, v in val_m8.items():
+                    suffix = k[4:] if k.startswith("val_") else k
+                    val_rec[f"val_n8_{suffix}"] = v
+                score_em = 0.5 * val_m["val_dcm_em"] + 0.5 * val_m8["val_dcm_em"]
+                score_loss = 0.5 * val_m["val_dcm_lm_loss"] + 0.5 * val_m8["val_dcm_lm_loss"]
             with metrics_file.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(val_rec) + "\n")
 
-            improved = val_m["val_dcm_em"] > best_em or (
-                val_m["val_dcm_em"] == best_em and val_m["val_dcm_lm_loss"] < best_loss
+            improved = score_em > best_em or (
+                score_em == best_em and score_loss < best_loss
             )
             if improved:
-                best_em = val_m["val_dcm_em"]
-                best_loss = val_m["val_dcm_lm_loss"]
+                best_em = score_em
+                best_loss = score_loss
                 dcm.save_checkpoint(
                     out_dir / "best.pt",
-                    extra={"step": global_step, "val_metrics": val_m},
+                    extra={"step": global_step, "val_metrics": val_rec},
                 )
 
     pbar.close()

@@ -196,10 +196,10 @@ def evaluate_horizon(
         f"| Sliding Window (Last Chunk) | {pct('sliding','all')} | {pct('sliding','early_recall')} | {pct('sliding','mid_recall')} | {pct('sliding','recent_recall')} | {pct('sliding','cross_chunk_update')} | {pct('sliding','cross_chunk_multihop')} | 0.00 MiB | 0.0 | {(gen_time_s['sliding']/total_n)*1000:.1f} |"
     )
     print(
-        f"| Swapped Memory (Wrong Ep) | {pct('swapped','all')} | {pct('swapped','early_recall')} | {pct('swapped','mid_recall')} | {pct('swapped','recent_recall')} | {pct('swapped','cross_chunk_update')} | {pct('swapped','cross_chunk_multihop')} | {state_mib:.2f} MiB | {write_ms_chunk:.1f} | {(gen_time_s['swapped']/total_sw)*1000:.1f} |"
+        f"| Swapped Memory (Wrong Ep) | {pct('swapped','all')} | {pct('swapped','early_recall')} | {pct('swapped','mid_recall')} | {pct('swapped','recent_recall')} | {pct('swapped','cross_chunk_update')} | {pct('swapped','cross_chunk_multihop')} | {state_mib / 2.0:.2f} MiB ({state_mib:.2f} FP32) | {write_ms_chunk:.1f} | {(gen_time_s['swapped']/total_sw)*1000:.1f} |"
     )
     print(
-        f"| Recurrent DCM (M_0->M_{num_chunks}) | {pct('dcm','all')} | {pct('dcm','early_recall')} | {pct('dcm','mid_recall')} | {pct('dcm','recent_recall')} | {pct('dcm','cross_chunk_update')} | {pct('dcm','cross_chunk_multihop')} | {state_mib:.2f} MiB | {write_ms_chunk:.1f} | {(gen_time_s['dcm']/total_n)*1000:.1f} |"
+        f"| Recurrent DCM (M_0->M_{num_chunks}) | {pct('dcm','all')} | {pct('dcm','early_recall')} | {pct('dcm','mid_recall')} | {pct('dcm','recent_recall')} | {pct('dcm','cross_chunk_update')} | {pct('dcm','cross_chunk_multihop')} | {state_mib / 2.0:.2f} MiB ({state_mib:.2f} FP32) | {write_ms_chunk:.1f} | {(gen_time_s['dcm']/total_n)*1000:.1f} |"
     )
 
     curve = " | ".join(

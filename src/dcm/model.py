@@ -204,6 +204,7 @@ class DCMModel(nn.Module):
         chunk_attention_mask: torch.Tensor,
         prev_memory: Optional[DynamicMemoryState] = None,
         capacity_limit: Optional[int] = None,
+        is_pure_distractor: Optional[torch.Tensor] = None,
     ) -> DynamicMemoryState:
         """Encode a context chunk and return updated DynamicMemoryState."""
         apply_norm = bool(
@@ -226,12 +227,21 @@ class DCMModel(nn.Module):
                 prev_memory=prev_memory,
                 capacity_limit=capacity_limit,
                 target_inputs=target_inputs,
+                is_pure_distractor=is_pure_distractor,
             )
         hidden_states = self.encode_chunk_hidden_states(
             chunk_input_ids,
             chunk_attention_mask,
             apply_input_layernorm=apply_norm,
         )
+        if self.cfg.writer.writer_type == "direct_kv":
+            return self.writer(
+                hidden_states,
+                chunk_attention_mask,
+                prev_memory=prev_memory,
+                capacity_limit=capacity_limit,
+                is_pure_distractor=is_pure_distractor,
+            )
         if capacity_limit is not None:
             return self.writer(
                 hidden_states,

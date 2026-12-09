@@ -356,6 +356,12 @@ class DirectKVMemoryWriter(nn.Module):
             0.0, float(writer_cfg.key_metric_gain_init_std)
         )
         self.key_ridge_floor = max(1e-4, float(writer_cfg.key_ridge_floor))
+        self.write_budget_pre_topk = bool(writer_cfg.write_budget_pre_topk)
+        self.distractor_gate_weight = float(writer_cfg.distractor_gate_weight)
+        self.erase_deadzone_margin = max(0.0, float(writer_cfg.erase_deadzone_margin))
+        self.erase_use_projected_keys = bool(writer_cfg.erase_use_projected_keys)
+        self.erase_collateral_weight = float(writer_cfg.erase_collateral_weight)
+        self.val_span_conv_kernel = int(writer_cfg.val_span_conv_kernel)
 
         unique_suffixes = sorted({spec.suffix for spec in self.target_specs})
         self.suffix_to_id = {sfx: idx for idx, sfx in enumerate(unique_suffixes)}
@@ -440,6 +446,20 @@ class DirectKVMemoryWriter(nn.Module):
             self.chunk_bidir_encoder = None
             self.chunk_bidir_norm_out = None
             self.chunk_bidir_out = None
+
+        if self.val_span_conv_kernel > 1:
+            groups = max(1, math.gcd(hidden_size, 16))
+            self.val_span_conv = nn.Conv1d(
+                hidden_size,
+                hidden_size,
+                kernel_size=self.val_span_conv_kernel,
+                padding=self.val_span_conv_kernel // 2,
+                groups=groups,
+            )
+            nn.init.zeros_(self.val_span_conv.weight)
+            nn.init.zeros_(self.val_span_conv.bias)
+        else:
+            self.val_span_conv = None
 
         if self.val_mixer_layers > 0:
             self.slot_pos_emb = nn.Parameter(
@@ -707,6 +727,15 @@ class DirectKVMemoryWriter(nn.Module):
         ).unsqueeze(1)
         return proj_in + proj_last
 
+    def _deadzone_erase_gate(
+        self, sim: torch.Tensor, theta: torch.Tensor, tau: torch.Tensor
+    ) -> torch.Tensor:
+        raw_m = torch.sigmoid(tau * (sim - theta))
+        if self.erase_deadzone_margin > 0.0:
+            m_floor = torch.sigmoid(-tau * self.erase_deadzone_margin)
+            return F.relu(raw_m - m_floor) / (1.0 - m_floor).clamp_min(1e-4)
+        return raw_m
+
     def forward(
         self,
         hidden_states_by_layer: Sequence[torch.Tensor],
@@ -714,6 +743,7 @@ class DirectKVMemoryWriter(nn.Module):
         prev_memory: Optional[DynamicMemoryState] = None,
         capacity_limit: Optional[int] = None,
         target_inputs: Optional[dict[str, torch.Tensor]] = None,
+        is_pure_distractor: Optional[torch.Tensor] = None,
     ) -> DynamicMemoryState:
         device = self.base_queries.device
         h_in = self._gather_layer_inputs(
@@ -790,7 +820,15 @@ class DirectKVMemoryWriter(nn.Module):
         logits_masked = logits.masked_fill(~valid_mask.view(batch_size, 1, 1, seq_len), -1e9)
         alpha = torch.softmax(logits_masked, dim=-1)  # (B, N, Q, T_c)
 
-        v_pool_last = torch.einsum("bnrt,btd->bnrd", alpha, h_last_ctx)
+        if self.val_span_conv is not None:
+            mask_f = valid_f.unsqueeze(-1)
+            h_masked = h_last_ctx * mask_f
+            h_conv = self.val_span_conv(h_masked.transpose(1, 2)).transpose(1, 2)
+            h_last_val = h_last_ctx + h_conv * mask_f
+        else:
+            h_last_val = h_last_ctx
+
+        v_pool_last = torch.einsum("bnrt,btd->bnrd", alpha, h_last_val)
         if self.decoupled_key_router:
             assert (
                 self.key_router_v_norm is not None
@@ -860,6 +898,8 @@ class DirectKVMemoryWriter(nn.Module):
         orth_terms: list[torch.Tensor] = []
         entropy_terms: list[torch.Tensor] = []
         bimodal_terms: list[torch.Tensor] = []
+        distractor_terms: list[torch.Tensor] = []
+        collateral_terms: list[torch.Tensor] = []
 
         for head_key, in_feat, out_feat, indices in self._group_specs:
             idx_tensor = torch.tensor(indices, device=device, dtype=torch.long)
@@ -946,10 +986,14 @@ class DirectKVMemoryWriter(nn.Module):
                 w_hat = w_hat.index_select(2, pos_order)
 
                 if self.erase_key_dim > 0 and head_key in self.erase_key_projs:
-                    grp_k_centered = grp_k - h_in_mean.index_select(1, idx_tensor)
                     if self.erase_key_value_free:
-                        grp_e_in = self.erase_key_in_norms[head_key](grp_k_centered)
+                        if self.erase_use_projected_keys and in_feat == self.hidden_size:
+                            grp_erase_src = a_proj - a_proj.mean(dim=2, keepdim=True)
+                        else:
+                            grp_erase_src = grp_k - h_in_mean.index_select(1, idx_tensor)
+                        grp_e_in = self.erase_key_in_norms[head_key](grp_erase_src)
                     else:
+                        grp_k_centered = grp_k - h_in_mean.index_select(1, idx_tensor)
                         grp_v_centered = grp_v_last - h_last_mean.unsqueeze(1)
                         grp_e_in = torch.cat([grp_k_centered, grp_v_centered], dim=-1)
                     e_raw = self.erase_key_skips[head_key](grp_e_in) + self.erase_key_projs[head_key](grp_e_in)
@@ -974,14 +1018,26 @@ class DirectKVMemoryWriter(nn.Module):
                         torch.ones(q_count, q_count, device=device, dtype=torch.bool),
                         diagonal=1,
                     ).view(1, 1, q_count, q_count)
-                    intra_match = w_hat.unsqueeze(-2) * torch.sigmoid(
-                        tau * (sim_intra - theta)
+                    intra_match = w_hat.unsqueeze(-2) * self._deadzone_erase_gate(
+                        sim_intra, theta, tau
                     )
                     intra_match = intra_match.masked_fill(~upper, 0.0)
                     e_intra = intra_match.max(dim=-1).values  # (B, G, Q)
                     w_cand = w_hat * (1.0 - e_intra)
                 else:
                     w_cand = w_hat
+
+                if self.write_budget_target is not None and self.write_budget_pre_topk:
+                    chunk_writes_pre = w_hat.sum(dim=-1)  # (B, G)
+                    budget_terms.append(
+                        F.relu(chunk_writes_pre - float(self.write_budget_target))
+                        .square()
+                        .mean()
+                    )
+                if self.distractor_gate_weight > 0.0 and is_pure_distractor is not None:
+                    dist_mask = is_pure_distractor.to(device=device, dtype=torch.bool)
+                    if dist_mask.any():
+                        distractor_terms.append(w_hat[dist_mask].square().mean())
 
                 alpha_grp = alpha.index_select(1, idx_tensor).index_select(2, pos_order)
                 alpha_key_grp = (
@@ -1017,7 +1073,7 @@ class DirectKVMemoryWriter(nn.Module):
                         top_c.unsqueeze(-1).expand(-1, -1, -1, seq_len),
                     )
 
-                if self.write_budget_target is not None:
+                if self.write_budget_target is not None and not self.write_budget_pre_topk:
                     chunk_writes = w_cand.sum(dim=-1)  # (B, G)
                     budget_terms.append(
                         F.relu(chunk_writes - float(self.write_budget_target)).square().mean()
@@ -1120,10 +1176,17 @@ class DirectKVMemoryWriter(nn.Module):
                     else:
                         sim_cross = torch.matmul(K_old, k_cand.transpose(-1, -2))  # (B, G, R, Q)
                         E_pool = None
-                    cross_match = w_cand.unsqueeze(-2) * torch.sigmoid(
-                        tau * (sim_cross - theta)
+                    cross_match = w_cand.unsqueeze(-2) * self._deadzone_erase_gate(
+                        sim_cross, theta, tau
                     )
                     e_bank = cross_match.max(dim=-1).values  # (B, G, R)
+                    if self.erase_collateral_weight > 0.0:
+                        collateral_terms.append(
+                            (
+                                (u_old * e_bank).sum(dim=-1)
+                                / u_old.sum(dim=-1).clamp_min(1e-4)
+                            ).mean()
+                        )
                     u_prime = (1.0 - e_bank) * u_old
                     age_prime = age_old + 1.0
 
@@ -1305,6 +1368,12 @@ class DirectKVMemoryWriter(nn.Module):
             else None,
             gate_bimodal_loss=torch.stack(bimodal_terms).mean()
             if bimodal_terms
+            else None,
+            distractor_gate_loss=torch.stack(distractor_terms).mean()
+            if distractor_terms
+            else None,
+            erase_collateral_loss=torch.stack(collateral_terms).mean()
+            if collateral_terms
             else None,
         )
 

@@ -242,6 +242,20 @@ class TestMultiChunkData(unittest.TestCase):
             self.assertEqual(v5_cfg.data.train_city_attr_prob, 0.45)
             self.assertEqual(v5_cfg.train.init_from, "runs/phase2_recurrent_v4/best.pt")
 
+    def test_v6_pure_distractor_and_val_test_determinism(self) -> None:
+        val_a = generate_multi_chunk_episodes(
+            "val", num_episodes=8, num_chunks=4, seed=242, benchmark_version="v3"
+        )
+        test_a = generate_multi_chunk_episodes(
+            "test", num_episodes=8, num_chunks=8, seed=242, benchmark_version="v3"
+        )
+        found_distractor = any(len(ep.pure_distractor_chunks) > 0 for ep in val_a + test_a)
+        self.assertTrue(found_distractor)
+        for ep in val_a + test_a:
+            for c_idx in ep.pure_distractor_chunks:
+                self.assertGreaterEqual(c_idx, 1)
+                self.assertLess(c_idx, len(ep.chunks) - 1)
+
 
 if __name__ == "__main__":
     unittest.main()
