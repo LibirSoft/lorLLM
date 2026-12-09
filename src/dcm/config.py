@@ -58,6 +58,12 @@ class WriterConfig:
     capacity_dropout_choices: Optional[list[int]] = None
     erase_key_dim: int = 0
     use_intra_dedup: bool = True
+    folded_key_metric_rank: int = 0
+    decoupled_key_router: bool = False
+    erase_key_value_free: bool = False
+    write_budget_target: Optional[float] = None
+    write_budget_weight: float = 0.0
+    attn_repel_weight: float = 0.0
 
 
 @dataclass
@@ -79,6 +85,7 @@ class DataConfig:
     eval_chunks: list[int] = field(default_factory=lambda: [4, 8])
     real_text_ratio: float = 0.0
     max_episode_teacher_tokens: int = 2048
+    benchmark_version: str = "v2"
     seed: int = 42
 
 
@@ -102,6 +109,9 @@ class TrainConfig:
     kd_top_k: Optional[int] = 256
     intermediate_eval_chunk: Optional[int] = 2
     student_grad_checkpointing: bool = False
+    reset_gates_on_warmstart: bool = False
+    confidence_gated_kd: bool = False
+    random_intermediate_chunk: bool = False
     max_new_tokens: int = 32
     seed: int = 42
 

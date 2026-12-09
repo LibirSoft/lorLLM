@@ -87,6 +87,7 @@ def compute_distillation_loss_from_topk(
     lambda_kd: float = 1.0,
     lambda_lm: float = 1.0,
     temperature: float = 1.0,
+    confidence_gated_kd: bool = False,
 ) -> tuple[torch.Tensor, dict[str, float]]:
     """Compute top-k KL distillation + NTP loss from pre-extracted Teacher top-k tensors."""
     s_shift_logits = student_logits[:, :-1, :]
@@ -101,6 +102,7 @@ def compute_distillation_loss_from_topk(
 
     lm_loss = F.cross_entropy(s_valid.float(), target_ids)
 
+    kd_keep_ratio = 1.0
     if (
         teacher_top_vals is not None
         and teacher_top_idx is not None
@@ -118,11 +120,23 @@ def compute_distillation_loss_from_topk(
         temp = float(temperature)
         t_top = teacher_top_vals.detach().float()
         s_top = torch.gather(s_valid.float(), dim=-1, index=teacher_top_idx)
-        kd_loss = F.kl_div(
-            F.log_softmax(s_top / temp, dim=-1),
-            F.softmax(t_top / temp, dim=-1),
-            reduction="batchmean",
-        ) * (temp * temp)
+        if confidence_gated_kd:
+            kd_mask = (teacher_top_idx[:, 0] == target_ids).to(dtype=t_top.dtype)
+            kl_per_tok = F.kl_div(
+                F.log_softmax(s_top / temp, dim=-1),
+                F.softmax(t_top / temp, dim=-1),
+                reduction="none",
+            ).sum(dim=-1)
+            kd_loss = (
+                (kl_per_tok * kd_mask).sum() / max(1, target_ids.shape[0])
+            ) * (temp * temp)
+            kd_keep_ratio = float(kd_mask.mean().item())
+        else:
+            kd_loss = F.kl_div(
+                F.log_softmax(s_top / temp, dim=-1),
+                F.softmax(t_top / temp, dim=-1),
+                reduction="batchmean",
+            ) * (temp * temp)
     else:
         kd_loss = s_valid.new_zeros((), dtype=torch.float32)
 
@@ -134,5 +148,6 @@ def compute_distillation_loss_from_topk(
         "kd_loss": float(kd_loss.detach().item()),
         "lm_loss": float(lm_loss.detach().item()),
         "token_acc": float(token_acc),
+        "kd_keep_ratio": float(kd_keep_ratio),
     }
     return total_loss, metrics

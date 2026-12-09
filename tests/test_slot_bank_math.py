@@ -334,6 +334,176 @@ class TestSlotBankMath(unittest.TestCase):
         self.assertTrue(all(torch.isfinite(g).all().item() and g.abs().sum().item() > 0 for g in ek_grads))
         self.assertTrue(all(torch.isfinite(g).all().item() and g.abs().sum().item() > 0 for g in th_grads))
 
+    def test_folded_residual_metric_equivalence_and_step0_warmstart(self) -> None:
+        import torch
+        import torch.nn.functional as F
+
+        from dcm.config import WriterConfig
+        from dcm.dynamic_lora import TargetModuleSpec
+        from dcm.memory_writer import DirectKVMemoryWriter
+
+        torch.manual_seed(41)
+        B, L, T_c, D = 2, 2, 10, 32
+        specs = [
+            TargetModuleSpec(
+                name=f"model.layers.{i}.self_attn.v_proj",
+                layer_idx=i,
+                suffix="self_attn.v_proj",
+                in_features=D,
+                out_features=D,
+            )
+            for i in range(L)
+        ]
+        base_cfg = WriterConfig(
+            writer_type="direct_kv",
+            writer_dim=32,
+            num_heads=4,
+            bidir_chunk_layers=0,
+            whitened_keys=True,
+            use_input_layernorm=True,
+            recurrence_mode="slot_bank",
+            num_write_queries=6,
+            per_layer_film=True,
+            erase_key_dim=16,
+            use_intra_dedup=False,
+        )
+        v3_cfg = WriterConfig(
+            writer_type="direct_kv",
+            writer_dim=32,
+            num_heads=4,
+            bidir_chunk_layers=0,
+            whitened_keys=True,
+            use_input_layernorm=True,
+            recurrence_mode="slot_bank",
+            num_write_queries=6,
+            per_layer_film=True,
+            erase_key_dim=16,
+            erase_key_value_free=True,
+            folded_key_metric_rank=8,
+            decoupled_key_router=True,
+            write_budget_target=4.0,
+            write_budget_weight=0.02,
+            attn_repel_weight=0.02,
+            use_intra_dedup=False,
+        )
+        w_base = DirectKVMemoryWriter(D, L, specs, dynamic_rank=8, dynamic_mode="dynamic_ab", writer_cfg=base_cfg)
+        w_v3 = DirectKVMemoryWriter(D, L, specs, dynamic_rank=8, dynamic_mode="dynamic_ab", writer_cfg=v3_cfg)
+        w_v3.load_state_dict(w_base.state_dict(), strict=False)
+        w_base.eval()
+        w_v3.eval()
+
+        hs = tuple(torch.randn(B, T_c, D) for _ in range(L + 1))
+        mask = torch.ones(B, T_c, dtype=torch.long)
+        m_base = w_base(hs, mask)
+        m_v3 = w_v3(hs, mask)
+        for sp in specs:
+            self.assertTrue(torch.allclose(m_base.layers[sp.name].A, m_v3.layers[sp.name].A, atol=1e-5))
+            self.assertTrue(torch.allclose(m_base.layers[sp.name].B, m_v3.layers[sp.name].B, atol=1e-5))
+
+        # Verify algebraic equivalence A_folded @ x == A_tilde @ (P_l @ x) * exp(scale) when gains != 0
+        with torch.no_grad():
+            for p in w_v3.key_metric_gains.values():
+                p.fill_(0.35)
+        m_v3_non0 = w_v3(hs, mask)
+        hk = "self_attn__v_proj__32x32".replace("__v_proj", ".v_proj").replace(".", "__")
+        u_hat = F.normalize(w_v3.key_metric_u[hk], p=2, dim=0, eps=1e-6)
+        v_hat = F.normalize(w_v3.key_metric_v[hk], p=2, dim=0, eps=1e-6)
+        g = 3.0 * torch.tanh(w_v3.key_metric_gains[hk])
+        for l_idx, sp in enumerate(specs):
+            P_l = torch.eye(D) + (u_hat * g[l_idx].unsqueeze(0)) @ v_hat.transpose(0, 1)
+            frob_sq_ratio = float((P_l ** 2).sum().item()) / float(D)
+            P_hat = P_l / (frob_sq_ratio ** 0.5)
+            self.assertAlmostEqual(float((P_hat ** 2).sum().item()) / float(D), 1.0, places=5)
+            # Reconstruct folded A_l directly from stored K_bank/usage and check exact match on random x
+            st = m_v3_non0.layers[sp.name]
+            K_b = st.K_bank
+            gram = torch.matmul(K_b, K_b.transpose(-1, -2))
+            u_col = st.usage.unsqueeze(-1)
+            ridge = F.softplus(w_v3.key_ridge_logits[hk] + w_v3.layer_ridge_deltas[hk][0, l_idx]) + 0.02
+            A_tilde = torch.linalg.solve(u_col * gram + ridge * torch.eye(K_b.shape[1]), u_col * K_b)
+            scale = torch.exp(w_v3.key_log_scales[hk] + w_v3.layer_key_scale_deltas[hk][0, l_idx])
+            x_probe = torch.randn(B, 4, D)
+            out_folded = torch.einsum("bti,bri->btr", x_probe, st.A)
+            out_ref = torch.einsum("bti,bri->btr", x_probe @ P_hat.transpose(0, 1), A_tilde) * scale
+            self.assertTrue(torch.allclose(out_folded, out_ref, atol=1e-4, rtol=1e-4))
+
+    def test_v3_aux_losses_value_free_ebank_and_confidence_kd(self) -> None:
+        import torch
+
+        from dcm.config import WriterConfig
+        from dcm.dynamic_lora import TargetModuleSpec
+        from dcm.losses import compute_distillation_loss_from_topk
+        from dcm.memory_writer import DirectKVMemoryWriter
+
+        torch.manual_seed(53)
+        B, L, T_c, D = 2, 2, 8, 32
+        specs = [
+            TargetModuleSpec(
+                name=f"model.layers.{i}.self_attn.v_proj",
+                layer_idx=i,
+                suffix="self_attn.v_proj",
+                in_features=D,
+                out_features=D,
+            )
+            for i in range(L)
+        ]
+        cfg = WriterConfig(
+            writer_type="direct_kv",
+            writer_dim=32,
+            num_heads=4,
+            bidir_chunk_layers=0,
+            whitened_keys=True,
+            use_input_layernorm=True,
+            recurrence_mode="slot_bank",
+            num_write_queries=4,
+            per_layer_film=True,
+            gate_init_bias=0.0,
+            erase_key_dim=16,
+            erase_key_value_free=True,
+            folded_key_metric_rank=8,
+            decoupled_key_router=True,
+            write_budget_target=4.0,
+            write_budget_weight=0.02,
+            attn_repel_weight=0.02,
+            use_intra_dedup=False,
+        )
+        writer = DirectKVMemoryWriter(D, L, specs, dynamic_rank=8, dynamic_mode="dynamic_ab", writer_cfg=cfg)
+        mask = torch.ones(B, T_c, dtype=torch.long)
+        hs = tuple(torch.randn(B, T_c, D) for _ in range(L + 1))
+        m1 = writer(hs, mask)
+        self.assertIsNotNone(m1.write_budget_loss)
+        self.assertIsNotNone(m1.attn_repel_loss)
+        # 4 queries with threshold=0.15 -> w_cand.sum() < 4.0 -> hinge loss is exactly 0
+        self.assertAlmostEqual(float(m1.write_budget_loss.item()), 0.0, places=6)
+
+        m2 = writer(tuple(torch.randn(B, T_c, D) for _ in range(L + 1)), mask, prev_memory=m1, capacity_limit=8)
+        loss = (
+            sum((st.A ** 2).sum() + (st.B ** 2).sum() for st in m2.layers.values())
+            + m2.write_budget_loss
+            + m2.attn_repel_loss
+        )
+        loss.backward()
+        for attr in ("key_metric_u", "key_metric_v", "key_metric_gains", "erase_key_in_norms"):
+            params = list(getattr(writer, attr).parameters())
+            self.assertGreater(len(params), 0)
+            self.assertTrue(all(p.grad is not None and torch.isfinite(p.grad).all().item() for p in params))
+        for p in writer.key_router_v_proj.parameters():
+            self.assertIsNotNone(p.grad)
+            self.assertTrue(torch.isfinite(p.grad).all().item())
+
+        # Verify confidence_gated_kd zeros out wrong-teacher KL tokens.
+        s_logits = torch.randn(2, 4, 16, requires_grad=True)
+        labels = torch.tensor([[-100, 3, 5, 7], [-100, 2, 4, 6]])
+        # Force top-0 teacher index != target for every valid token
+        wrong_idx = torch.tensor([[0, 1], [0, 1], [0, 1], [0, 1], [0, 1], [0, 1]], dtype=torch.long)
+        t_vals = torch.tensor([[5.0, 1.0]] * 6)
+        tgts = labels[:, 1:].reshape(-1)
+        _, stats = compute_distillation_loss_from_topk(
+            s_logits, labels, t_vals, wrong_idx, tgts, lambda_kd=1.0, lambda_lm=1.0, confidence_gated_kd=True
+        )
+        self.assertAlmostEqual(stats["kd_loss"], 0.0, places=6)
+        self.assertAlmostEqual(stats["kd_keep_ratio"], 0.0, places=6)
+
 
 if __name__ == "__main__":
     unittest.main()

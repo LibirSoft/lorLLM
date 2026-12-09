@@ -48,9 +48,13 @@ class DynamicMemoryState:
         self,
         layers: Optional[dict[str, DynamicLayerState]] = None,
         write_sparsity: Optional[torch.Tensor] = None,
+        write_budget_loss: Optional[torch.Tensor] = None,
+        attn_repel_loss: Optional[torch.Tensor] = None,
     ) -> None:
         self.layers: dict[str, DynamicLayerState] = layers or {}
         self.write_sparsity: Optional[torch.Tensor] = write_sparsity
+        self.write_budget_loss: Optional[torch.Tensor] = write_budget_loss
+        self.attn_repel_loss: Optional[torch.Tensor] = attn_repel_loss
 
     @property
     def num_layers(self) -> int:
@@ -83,6 +87,12 @@ class DynamicMemoryState:
             write_sparsity=self.write_sparsity.detach()
             if self.write_sparsity is not None
             else None,
+            write_budget_loss=self.write_budget_loss.detach()
+            if self.write_budget_loss is not None
+            else None,
+            attn_repel_loss=self.attn_repel_loss.detach()
+            if self.attn_repel_loss is not None
+            else None,
         )
 
     def to(
@@ -114,6 +124,12 @@ class DynamicMemoryState:
             },
             write_sparsity=self.write_sparsity.to(device=device)
             if self.write_sparsity is not None
+            else None,
+            write_budget_loss=self.write_budget_loss.to(device=device)
+            if self.write_budget_loss is not None
+            else None,
+            attn_repel_loss=self.attn_repel_loss.to(device=device)
+            if self.attn_repel_loss is not None
             else None,
         )
 
@@ -163,6 +179,8 @@ class DynamicMemoryState:
                 for name, st in self.layers.items()
             },
             write_sparsity=self.write_sparsity,
+            write_budget_loss=self.write_budget_loss,
+            attn_repel_loss=self.attn_repel_loss,
         )
 
     def roll_batch(self, shift: int = 1) -> "DynamicMemoryState":
@@ -190,6 +208,8 @@ class DynamicMemoryState:
                 for name, st in self.layers.items()
             },
             write_sparsity=self.write_sparsity,
+            write_budget_loss=self.write_budget_loss,
+            attn_repel_loss=self.attn_repel_loss,
         )
 
 

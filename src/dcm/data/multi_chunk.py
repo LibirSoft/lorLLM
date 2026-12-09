@@ -7,6 +7,7 @@ and structural invariants can be unit tested locally without a GPU environment.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 import random
 import re
 from typing import Any, Iterator, Optional, Sequence
@@ -77,62 +78,21 @@ _TEST_CITIES: list[str] = [
 
 def _build_train_cities() -> list[str]:
     held_out = set(_VAL_CITIES) | set(_TEST_CITIES)
-    prefixes = [
-        "Alder", "Amber", "Ash", "Aspen", "Autumn", "Bay", "Beacon", "Birch", "Black",
-        "Blue", "Briar", "Bright", "Broad", "Brook", "Cedar", "Clear", "Cloud", "Cold",
-        "Copper", "Crest", "Cross", "Crown", "Dawn", "Deep", "Deer", "East", "Elder",
-        "Elm", "Emerald", "Fair", "Falcon", "Fern", "Frost", "Glen", "Gold", "Grand",
-        "Green", "Grey", "Harbor", "Hart", "Hazel", "High", "Iron", "Kestrel", "Lake",
-        "Linden", "Long", "Maple", "Meadow", "Mill", "North", "Oak", "Pine", "Red",
-        "River", "Rock", "Rose", "Silver", "South", "Spring", "Stone", "Sun", "West",
-        "White", "Willow", "Wind", "Winter", "Wood",
-    ]
-    suffixes = [
-        "bank", "bay", "bend", "borough", "bridge", "brook", "burg", "cliff", "coast",
-        "creek", "crest", "cross", "dale", "falls", "field", "ford", "forge", "fort",
-        "gate", "glen", "grove", "haven", "head", "hill", "hollow", "holm", "hurst",
-        "land", "lock", "mont", "moor", "mouth", "park", "pass", "peak", "point",
-        "port", "ridge", "rock", "shore", "side", "spring", "stead", "stone", "ton",
-        "town", "vale", "valley", "view", "ville", "watch", "water", "way", "well",
-        "wick", "wood", "worth",
-    ]
-    real_extra = [
-        "Zurich", "Vienna", "Prague", "Lisbon", "Dublin", "Oslo", "Helsinki", "Graz",
-        "Bergen", "Lyon", "Porto", "Basel", "Geneva", "Ghent", "Turku", "Aarhus",
-        "Ljubljana", "Zagreb", "Thessaloniki", "Padua", "Leiden", "Delft", "Antwerp",
-        "Bruges", "Bern", "Lausanne", "Innsbruck", "Salzburg", "Leipzig", "Odense",
-        "Aalborg", "Bergamo", "Brescia", "Parma", "Modena", "Trieste", "Coimbra",
-        "Braga", "Vigo", "Oviedo", "Zaragoza", "Murcia", "Nantes", "Rennes", "Lille",
-        "Strasbourg", "Toulouse", "Bordeaux", "Marseille", "Nice", "Bristol", "Leeds",
-        "Sheffield", "Glasgow", "Cardiff", "Belfast", "York", "Bath", "Oxford",
-        "Cambridge", "Norwich", "Exeter", "Aberdeen", "Dundee", "Galway", "Cork",
-        "Limerick", "Perth", "Adelaide", "Hobart", "Darwin", "Auckland", "Wellington",
-        "Christchurch", "Dunedin", "Seattle", "Portland", "Denver", "Austin", "Boston",
-        "Chicago", "Atlanta", "Miami", "Phoenix", "Tucson", "Boise", "Omaha", "Tulsa",
-        "Reno", "Fresno", "Tacoma", "Spokane", "Madison", "Annapolis", "Savannah",
-        "Charleston", "Ottawa", "Halifax", "Winnipeg", "Edmonton", "Victoria", "Quebec",
-        "Yokohama", "Nagoya", "Kobe", "Sendai", "Hiroshima", "Nagasaki", "Kanazawa",
-        "Taipei", "Kaohsiung", "Taichung", "Manila", "Cebu", "Davao", "Hanoi",
-        "Danang", "Bangkok", "Chiangmai", "Phuket", "Jakarta", "Bandung", "Surabaya",
-        "Medan", "Penang", "Kuching", "Colombo", "Kandy", "Dhaka", "Kathmandu",
-        "Almaty", "Astana", "Bishkek", "Tashkent", "Samarkand", "Baku", "Tbilisi",
-        "Yerevan", "Amman", "Muscat", "Doha", "Manama", "Beirut", "Tunis", "Algiers",
-        "Dakar", "Kampala", "Kigali", "Lusaka", "Harare", "Windhoek", "Gaborone",
-        "Maputo", "Pretoria", "Durban", "Rosario", "Mendoza", "CordobaCity", "Montevideo",
-        "Asuncion", "Sucre", "Caracas", "Panama", "SanJose", "Managua", "Havana",
-    ]
+    cities_path = Path(__file__).with_name("world_cities_train.txt")
+    if not cities_path.is_file():
+        raise FileNotFoundError(f"Missing real train city list: {cities_path}")
     cities: list[str] = []
     seen: set[str] = set()
-    for candidate in real_extra:
-        if candidate not in held_out and candidate not in seen:
-            cities.append(candidate)
-            seen.add(candidate)
-    for pre in prefixes:
-        for suf in suffixes:
-            cand = f"{pre}{suf}"
-            if cand not in held_out and cand not in seen:
-                cities.append(cand)
-                seen.add(cand)
+    for raw_line in cities_path.read_text(encoding="utf-8").splitlines():
+        candidate = raw_line.strip()
+        if not candidate or candidate in seen:
+            continue
+        if candidate in held_out:
+            raise ValueError(f"Train city {candidate!r} overlaps held-out val/test cities.")
+        cities.append(candidate)
+        seen.add(candidate)
+    if len(cities) < 1500:
+        raise ValueError(f"Expected >= 1500 unique real train cities, got {len(cities)}")
     return cities
 
 
@@ -229,12 +189,15 @@ def generate_multi_chunk_episode(
     seed: int = 42,
     intermediate_eval_chunk: int = 2,
     distractors_per_chunk: int = 2,
+    benchmark_version: str = "v2",
 ) -> MultiChunkEpisode:
     """Generate one split-disjoint N-chunk episode exercising retention, updates, and multi-hop."""
     if split not in SPLIT_POOLS:
         raise ValueError(f"Unknown split {split!r}")
     if num_chunks < 2:
         raise ValueError(f"num_chunks must be >= 2, got {num_chunks}")
+    if benchmark_version not in {"v2", "v3"}:
+        raise ValueError(f"Unknown benchmark_version {benchmark_version!r}")
 
     if rng is None:
         rng = random.Random(seed)
@@ -246,10 +209,19 @@ def generate_multi_chunk_episode(
     # Allocate entities across early, middle, update, recent, and 2-3 competing projects.
     num_projects = 2 if num_chunks == 2 else 3
     num_people = 5 + max(0, num_chunks - 2) + num_projects
-    names = rng.sample(name_pool, k=min(num_people, len(name_pool)))
+    if benchmark_version == "v3":
+        # Guarantee zero shared first names OR last names within an episode.
+        first_pool = SPLIT_POOLS[split]["first_names"]
+        last_pool = SPLIT_POOLS[split]["last_names"]
+        k_ppl = min(num_people, len(first_pool), len(last_pool))
+        sampled_firsts = rng.sample(first_pool, k=k_ppl)
+        sampled_lasts = rng.sample(last_pool, k=k_ppl)
+        names = [f"{fn} {ln}" for fn, ln in zip(sampled_firsts, sampled_lasts)]
+    else:
+        names = rng.sample(name_pool, k=min(num_people, len(name_pool)))
     projects = rng.sample(proj_pool, k=min(num_projects, len(proj_pool)))
-    cities = rng.sample(city_pool, k=min(num_people + 2, len(city_pool)))
-    roles = rng.choices(SHARED_ROLES, k=num_people + 2)
+    cities = rng.sample(city_pool, k=min(num_people + 3, len(city_pool)))
+    roles = rng.choices(SHARED_ROLES, k=num_people + 3)
 
     chunk_sentences: list[list[str]] = [[] for _ in range(num_chunks)]
 
@@ -274,15 +246,20 @@ def generate_multi_chunk_episode(
         _kv_sentence(rng, early_name, early_city, early_role, early_code, early_pin)
     )
 
-    # 3. Choose update target chunk t_upd and optional middle/distractor chunks.
+    # 3. Choose update target chunk t_upd and optional competing 2nd update in v3.
     t_upd = max(1, min(num_chunks - 1, rng.randint(max(1, num_chunks // 2), num_chunks - 1)))
     update_field = rng.choice(["code", "city"])
+    uncued_upd_q = benchmark_version == "v3" and rng.random() < 0.5
     if update_field == "code":
         chunk_sentences[t_upd].append(
             f"Update notice: {upd_name}'s access code was revoked and replaced with {upd_code_new}."
         )
+        if uncued_upd_q:
+            upd_q_text = f"What is {upd_name}'s access code? Reply with only the exact value."
+        else:
+            upd_q_text = f"What is {upd_name}'s current updated access code? Reply with only the exact code."
         upd_final_qa = EpisodeQA(
-            question=f"What is {upd_name}'s current updated access code? Reply with only the exact code.",
+            question=upd_q_text,
             answer=upd_code_new,
             old_answer=upd_code_init,
             task_type="cross_chunk_update",
@@ -305,8 +282,12 @@ def generate_multi_chunk_episode(
         chunk_sentences[t_upd].append(
             f"Transfer notice: {upd_name} relocated from {upd_city_init} to {upd_city_new}."
         )
+        if uncued_upd_q:
+            upd_q_text = f"Which city is {upd_name}'s workplace in? Reply with only the city name."
+        else:
+            upd_q_text = f"Which city is {upd_name} currently located in after the transfer? Reply with only the city name."
         upd_final_qa = EpisodeQA(
-            question=f"Which city is {upd_name} currently located in after the transfer? Reply with only the city name.",
+            question=upd_q_text,
             answer=upd_city_new,
             old_answer=upd_city_init,
             task_type="cross_chunk_update",
@@ -324,6 +305,27 @@ def generate_multi_chunk_episode(
             source_chunk=0,
             eval_chunk=num_chunks,
         )
+
+    # In v3, add a competing 2nd entity update in >=70% of >=3-chunk episodes to prevent 1-update template shortcut.
+    competing_upd_field: Optional[str] = None
+    t_upd2 = -1
+    if benchmark_version == "v3" and num_chunks >= 3 and rng.random() < 0.7:
+        t_upd2 = max(1, min(num_chunks - 1, rng.randint(max(1, num_chunks // 2), num_chunks - 1)))
+        competing_upd_field = rng.choice(["code", "city"])
+        if competing_upd_field == "code":
+            comp_code_new = _rand_code(rng)
+            while comp_code_new == early_code or comp_code_new == upd_code_new:
+                comp_code_new = _rand_code(rng)
+            chunk_sentences[t_upd2].append(
+                f"Update notice: {early_name}'s access code was revoked and replaced with {comp_code_new}."
+            )
+        else:
+            comp_city_new = cities[-2]
+            if comp_city_new == early_city:
+                comp_city_new = cities[-3]
+            chunk_sentences[t_upd2].append(
+                f"Transfer notice: {early_name} relocated from {early_city} to {comp_city_new}."
+            )
 
     # 4. Recent person in final chunk N-1.
     rec_idx = 2
@@ -406,10 +408,14 @@ def generate_multi_chunk_episode(
         rng.shuffle(sents)
         chunks.append(" ".join(sents))
 
-    # Intermediate QAs evaluated at intermediate_eval_chunk (e.g. M_2).
+    # Intermediate QAs evaluated at intermediate_eval_chunk (e.g. M_1..M_{N-1}).
     intermediate_qas: list[EpisodeQA] = []
-    if num_chunks > intermediate_eval_chunk and intermediate_eval_chunk >= 2:
-        early_q_kind = rng.choice(["pin", "code", "city"])
+    min_inter_req = 1 if benchmark_version == "v3" else 2
+    if num_chunks > intermediate_eval_chunk and intermediate_eval_chunk >= min_inter_req:
+        early_candidates = ["pin", "code", "city"]
+        if competing_upd_field is not None and 0 <= t_upd2 < intermediate_eval_chunk:
+            early_candidates = [k for k in early_candidates if k != competing_upd_field]
+        early_q_kind = rng.choice(early_candidates)
         intermediate_qas.append(
             _make_kv_qa(
                 early_name,
@@ -422,15 +428,17 @@ def generate_multi_chunk_episode(
                 eval_chunk=intermediate_eval_chunk,
             )
         )
+        upd_inter_answer_code = upd_code_new if t_upd < intermediate_eval_chunk else upd_code_init
+        upd_inter_answer_city = upd_city_new if t_upd < intermediate_eval_chunk else upd_city_init
         intermediate_qas.append(
             _make_kv_qa(
                 upd_name,
-                upd_city_init,
-                upd_code_init,
+                upd_inter_answer_city,
+                upd_inter_answer_code,
                 upd_pin,
                 kind="code" if update_field == "code" else "city",
                 task_type="recent_recall" if t_upd < intermediate_eval_chunk else "early_recall",
-                source_chunk=0,
+                source_chunk=t_upd if t_upd < intermediate_eval_chunk else 0,
                 eval_chunk=intermediate_eval_chunk,
             )
         )
@@ -466,6 +474,7 @@ def generate_multi_chunk_episodes(
     seed: int = 42,
     intermediate_eval_chunk: int = 2,
     distractors_per_chunk: int = 2,
+    benchmark_version: str = "v2",
 ) -> list[MultiChunkEpisode]:
     """Generate deterministic list of MultiChunkEpisode instances."""
     split_offset = {"train": 0, "val": 100_000, "test": 200_000}[split]
@@ -477,6 +486,7 @@ def generate_multi_chunk_episodes(
             rng=rng,
             intermediate_eval_chunk=intermediate_eval_chunk,
             distractors_per_chunk=distractors_per_chunk,
+            benchmark_version=benchmark_version,
         )
         for _ in range(num_episodes)
     ]
@@ -600,6 +610,7 @@ def sample_multi_chunk_batch(
     real_text_ratio: float = 0.0,
     intermediate_eval_chunk: int = 2,
     distractors_per_chunk: int = 2,
+    benchmark_version: str = "v2",
 ) -> list[MultiChunkEpisode]:
     """Sample a homogeneous-N batch of synthetic (and optionally WikiText) episodes."""
     episodes: list[MultiChunkEpisode] = []
@@ -617,6 +628,7 @@ def sample_multi_chunk_batch(
                         rng=rng,
                         intermediate_eval_chunk=intermediate_eval_chunk,
                         distractors_per_chunk=distractors_per_chunk,
+                        benchmark_version=benchmark_version,
                     )
                 )
         return episodes
@@ -629,6 +641,7 @@ def sample_multi_chunk_batch(
                 rng=rng,
                 intermediate_eval_chunk=intermediate_eval_chunk,
                 distractors_per_chunk=distractors_per_chunk,
+                benchmark_version=benchmark_version,
             )
         )
     return episodes

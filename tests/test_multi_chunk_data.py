@@ -98,6 +98,61 @@ class TestMultiChunkData(unittest.TestCase):
         self.assertEqual(cfg.data.eval_chunks, [4, 8])
         self.assertEqual(cfg.train.init_from, "runs/phase1_v5_whitened_kv/best.pt")
 
+    def test_v3_real_cities_zero_name_collisions_and_two_updates(self) -> None:
+        self.assertGreaterEqual(len(CITY_POOLS["train"]), 1500)
+        for bad in ("Dawnburg", "Pinarock", "Alderbank", "Suncatchen"):
+            self.assertNotIn(bad, CITY_POOLS["train"])
+
+        two_upd_count = 0
+        uncued_upd_count = 0
+        for idx in range(50):
+            ep = generate_multi_chunk_episode(
+                split="test",
+                num_chunks=8,
+                rng=random.Random(500 + idx),
+                intermediate_eval_chunk=1,
+                benchmark_version="v3",
+            )
+            full_text = "\n".join(ep.chunks)
+            # Every test first/last name sampled in this episode must be unique (zero aliasing).
+            seen_firsts = []
+            seen_lasts = []
+            for fn in SPLIT_POOLS["test"]["first_names"]:
+                for ln in SPLIT_POOLS["test"]["last_names"]:
+                    full_name = f"{fn} {ln}"
+                    if full_name in full_text:
+                        seen_firsts.append(fn)
+                        seen_lasts.append(ln)
+            self.assertEqual(len(seen_firsts), len(set(seen_firsts)), "Duplicate first name in v3 episode")
+            self.assertEqual(len(seen_lasts), len(set(seen_lasts)), "Duplicate last name in v3 episode")
+
+            n_notices = full_text.count("Update notice:") + full_text.count("Transfer notice:")
+            if n_notices >= 2:
+                two_upd_count += 1
+            upd_qa = [q for q in ep.final_qas if q.task_type == "cross_chunk_update"][0]
+            early_qa = [q for q in ep.final_qas if q.task_type == "early_recall"][0]
+            if "updated" not in upd_qa.question and "after the transfer" not in upd_qa.question:
+                uncued_upd_count += 1
+            upd_entity = upd_qa.question.split(" is ")[-1].split("'s")[0].split(" currently")[0]
+            self.assertIn(upd_entity, early_qa.question)
+            for qa in ep.final_qas + ep.intermediate_qas:
+                self.assertIn(qa.answer, full_text)
+
+        self.assertGreaterEqual(two_upd_count, 20)
+        self.assertGreaterEqual(uncued_upd_count, 10)
+
+        v3_cfg_path = REPO_ROOT / "configs" / "phase2_recurrent_v3.yaml"
+        self.assertTrue(v3_cfg_path.is_file())
+        if importlib.util.find_spec("yaml") is not None:
+            v3_cfg = load_config(v3_cfg_path)
+            self.assertEqual(v3_cfg.writer.folded_key_metric_rank, 128)
+            self.assertTrue(v3_cfg.writer.decoupled_key_router)
+            self.assertTrue(v3_cfg.writer.erase_key_value_free)
+            self.assertEqual(v3_cfg.writer.write_budget_target, 8.0)
+            self.assertEqual(v3_cfg.data.benchmark_version, "v3")
+            self.assertTrue(v3_cfg.train.reset_gates_on_warmstart)
+            self.assertTrue(v3_cfg.train.confidence_gated_kd)
+
 
 if __name__ == "__main__":
     unittest.main()

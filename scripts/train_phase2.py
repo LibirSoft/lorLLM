@@ -11,6 +11,7 @@ import random
 from typing import Optional
 
 import torch
+import torch.nn as nn
 from tqdm.auto import tqdm
 
 from dcm.config import load_config, save_config
@@ -224,6 +225,13 @@ def main() -> None:
             f"[Phase 2] Warm-started from {cfg.train.init_from} "
             f"(step={extra.get('step', '?')})"
         )
+        if cfg.train.reset_gates_on_warmstart and hasattr(dcm.writer, "b_gates"):
+            for gate in dcm.writer.b_gates.values():
+                nn.init.zeros_(gate.weight)
+                nn.init.constant_(gate.bias, cfg.writer.gate_init_bias)
+            print(
+                f"[Phase 2] Reset b_gates to weight=0, bias={cfg.writer.gate_init_bias:.2f}"
+            )
 
     trainable = dcm.trainable_parameters()
     num_trainable = sum(p.numel() for p in trainable)
@@ -258,6 +266,7 @@ def main() -> None:
         seed=cfg.data.seed,
         intermediate_eval_chunk=inter_step,
         distractors_per_chunk=cfg.data.distractor_sentences,
+        benchmark_version=cfg.data.benchmark_version,
     )
 
     if cfg.train.writer_lr is not None:
@@ -279,7 +288,15 @@ def main() -> None:
     best_loss = float("inf")
     global_step = 0
     accum_counter = 0
-    running = {"loss": 0.0, "kd_loss": 0.0, "lm_loss": 0.0, "token_acc": 0.0, "sparsity": 0.0}
+    running = {
+        "loss": 0.0,
+        "kd_loss": 0.0,
+        "lm_loss": 0.0,
+        "token_acc": 0.0,
+        "sparsity": 0.0,
+        "budget": 0.0,
+        "repel": 0.0,
+    }
     cap_choices = cfg.writer.capacity_dropout_choices or [cfg.lora.dynamic_rank]
     top_k = cfg.train.kd_top_k or 256
 
@@ -290,6 +307,11 @@ def main() -> None:
     while global_step < cfg.train.max_steps:
         n_chunks = rng.randint(cfg.data.min_chunks, cfg.data.max_chunks)
         cap_limit = rng.choice(cap_choices)
+        step_inter = (
+            rng.randint(1, n_chunks - 1)
+            if (cfg.train.random_intermediate_chunk and n_chunks >= 2)
+            else inter_step
+        )
         episodes = sample_multi_chunk_batch(
             split="train",
             batch_size=cfg.train.batch_size,
@@ -297,14 +319,17 @@ def main() -> None:
             rng=rng,
             real_source=real_train_source,
             real_text_ratio=cfg.data.real_text_ratio,
-            intermediate_eval_chunk=inter_step,
+            intermediate_eval_chunk=step_inter,
             distractors_per_chunk=cfg.data.distractor_sentences,
+            benchmark_version=cfg.data.benchmark_version,
         )
         batch = collator(episodes)
 
         mem = None
         inter_loss: Optional[torch.Tensor] = None
         sparsity_vals: list[torch.Tensor] = []
+        budget_vals: list[torch.Tensor] = []
+        repel_vals: list[torch.Tensor] = []
 
         for t in range(n_chunks):
             c_ids = batch["chunk_input_ids"][t].to(device)
@@ -314,8 +339,12 @@ def main() -> None:
             )
             if mem.write_sparsity is not None:
                 sparsity_vals.append(mem.write_sparsity)
+            if mem.write_budget_loss is not None:
+                budget_vals.append(mem.write_budget_loss)
+            if mem.attn_repel_loss is not None:
+                repel_vals.append(mem.attn_repel_loss)
 
-            if (t + 1) == inter_step and batch["inter"] is not None:
+            if (t + 1) == step_inter and batch["inter"] is not None:
                 inter = batch["inter"]
                 it_vals, it_idx, it_tgt = dcm.forward_teacher_topk(
                     inter["teacher_input_ids"].to(device),
@@ -339,6 +368,7 @@ def main() -> None:
                     lambda_kd=cfg.train.lambda_kd,
                     lambda_lm=cfg.train.lambda_lm,
                     temperature=cfg.train.kd_temperature,
+                    confidence_gated_kd=cfg.train.confidence_gated_kd,
                 )
 
         assert mem is not None
@@ -365,6 +395,7 @@ def main() -> None:
             lambda_kd=cfg.train.lambda_kd,
             lambda_lm=cfg.train.lambda_lm,
             temperature=cfg.train.kd_temperature,
+            confidence_gated_kd=cfg.train.confidence_gated_kd,
         )
 
         total_loss = final_loss
@@ -373,6 +404,12 @@ def main() -> None:
         mean_sp = torch.stack(sparsity_vals).mean() if sparsity_vals else final_loss.new_zeros(())
         if cfg.writer.sparsity_weight > 0.0 and sparsity_vals:
             total_loss = total_loss + float(cfg.writer.sparsity_weight) * mean_sp
+        mean_bg = torch.stack(budget_vals).mean() if budget_vals else final_loss.new_zeros(())
+        if cfg.writer.write_budget_weight > 0.0 and budget_vals:
+            total_loss = total_loss + float(cfg.writer.write_budget_weight) * mean_bg
+        mean_rp = torch.stack(repel_vals).mean() if repel_vals else final_loss.new_zeros(())
+        if cfg.writer.attn_repel_weight > 0.0 and repel_vals:
+            total_loss = total_loss + float(cfg.writer.attn_repel_weight) * mean_rp
 
         (total_loss / cfg.train.grad_accum_steps).backward()
         accum_counter += 1
@@ -380,6 +417,8 @@ def main() -> None:
         for key in ("loss", "kd_loss", "lm_loss", "token_acc"):
             running[key] += stats[key] / cfg.train.grad_accum_steps
         running["sparsity"] += float(mean_sp.detach().item()) / cfg.train.grad_accum_steps
+        running["budget"] += float(mean_bg.detach().item()) / cfg.train.grad_accum_steps
+        running["repel"] += float(mean_rp.detach().item()) / cfg.train.grad_accum_steps
 
         if accum_counter < cfg.train.grad_accum_steps:
             continue
@@ -409,7 +448,15 @@ def main() -> None:
             with metrics_file.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(record) + "\n")
 
-        running = {"loss": 0.0, "kd_loss": 0.0, "lm_loss": 0.0, "token_acc": 0.0, "sparsity": 0.0}
+        running = {
+            "loss": 0.0,
+            "kd_loss": 0.0,
+            "lm_loss": 0.0,
+            "token_acc": 0.0,
+            "sparsity": 0.0,
+            "budget": 0.0,
+            "repel": 0.0,
+        }
 
         if global_step % cfg.train.eval_every == 0 or global_step == cfg.train.max_steps:
             val_m = evaluate_validation(

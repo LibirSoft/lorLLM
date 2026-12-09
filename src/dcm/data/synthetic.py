@@ -48,10 +48,20 @@ _RAW_SPLIT_COMPONENTS: dict[str, dict[str, list[str]]] = {
         "first_names": [
             "Clara", "Henrik", "Mateo", "Nadia", "Oscar", "Priya", "Rafael", "Sonia",
             "Tomasz", "Vera", "Arthur", "Bianca", "Cedric", "Freya", "Gideon",
+            "Alistair", "Beatrix", "Callum", "Delia", "Edmund", "Fiona", "Graham",
+            "Helena", "Ivor", "Josephine", "Kasper", "Lydia", "Malcolm", "Noemi",
+            "Oliver", "Penelope", "Quentin", "Rosalind", "Sebastian", "Tatiana",
+            "Ulrich", "Valerie", "Walter", "Xenia", "Yannick", "Zara", "Bram",
+            "Camille", "Dominic", "Estelle",
         ],
         "last_names": [
             "Novak", "Lind", "Silva", "Vance", "Lindqvist", "Nair", "Costa", "Patel",
             "Zielinski", "Ivanova", "Mercer", "Keller", "Bauer", "Almeida", "Vogel",
+            "Abbott", "Beckett", "Carver", "Dalton", "Ellis", "Fletcher", "Garner",
+            "Halvorsen", "Ingram", "Jensen", "Kowalik", "Lombardi", "Madden",
+            "Nyman", "Ortega", "Pellegrini", "Quinn", "Richter", "Sandoval",
+            "Thornton", "Urbanski", "Valdez", "Whitaker", "Xu", "Yates",
+            "Zamora", "Barton", "Conrad", "Duval", "Eckhart",
         ],
         "projects": [
             "Quartz", "Ripple", "Summit", "Tundra", "Vertex", "Zephyr", "Nimbus", "Prism",
@@ -61,10 +71,19 @@ _RAW_SPLIT_COMPONENTS: dict[str, dict[str, list[str]]] = {
         "first_names": [
             "Elena", "Kenji", "Lucas", "Maya", "Nikolai", "Amara", "David", "Sofia",
             "Hugo", "Leila", "Darius", "Ingrid", "Julian", "Klara", "Stefan",
+            "Adrian", "Brigitte", "Caleb", "Daphne", "Elias", "Farah", "Gabriel",
+            "Hannah", "Isaac", "Juno", "Kieran", "Linnea", "Marcus", "Naomi",
+            "Owen", "Paloma", "Roman", "Sabine", "Theo", "Una", "Victor", "Wren",
+            "Xavier", "Yara", "Zane", "Anton", "Chiara", "Declan", "Esme", "Felix",
         ],
         "last_names": [
             "Rostova", "Sato", "Moreau", "Lin", "Petrov", "Okafor", "Kim", "Rossi",
             "Weber", "Haddad", "Solis", "Bergman", "Takahashi", "Kowalski", "Morales",
+            "Alvarez", "Bennett", "Castillo", "Decker", "Esposito", "Fischer",
+            "Gallagher", "Hernandez", "Ito", "Johansson", "Klein", "Laurent",
+            "Mendoza", "Nakamura", "Olsen", "Park", "Quintero", "Reeves", "Santos",
+            "Tremblay", "Ueno", "Vargas", "Walsh", "Yamamoto", "Zimmer",
+            "Ackerman", "Blanchard", "Cabrera", "Doyle", "Eriksson",
         ],
         "projects": [
             "Aegis", "Borealis", "Cascade", "Dynamo", "Equinox", "Horizon", "Orion", "Vortex",

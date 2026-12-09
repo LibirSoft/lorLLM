@@ -29,6 +29,7 @@ def evaluate_horizon(
     num_episodes: int,
     batch_size: int,
     device: torch.device,
+    benchmark_version: str = "v2",
 ) -> None:
     episodes = generate_multi_chunk_episodes(
         split=split,
@@ -37,6 +38,7 @@ def evaluate_horizon(
         seed=cfg.data.seed,
         intermediate_eval_chunk=cfg.train.intermediate_eval_chunk or 2,
         distractors_per_chunk=cfg.data.distractor_sentences,
+        benchmark_version=benchmark_version,
     )
     collator = DCMMultiChunkCollator(
         tokenizer=tokenizer,
@@ -182,7 +184,7 @@ def evaluate_horizon(
             return "n/a"
         return f"{(hits[mode][key] / denom) * 100:.1f}%"
 
-    print(f"\n### Phase 2 Horizon Evaluation (`{split}`, N={num_chunks} chunks, {num_episodes} episodes, {total_n} queries)\n")
+    print(f"\n### Phase 2 Horizon Evaluation (`{split}`, {benchmark_version}, N={num_chunks} chunks, {num_episodes} episodes, {total_n} queries)\n")
     print(
         "| Method | Overall EM | early_recall | mid_recall | recent_recall | cross_chunk_update | cross_chunk_multihop | State / Ep | Write ms/chunk | Gen ms/q |"
     )
@@ -226,10 +228,17 @@ def main() -> None:
     parser.add_argument("--num-episodes", type=int, default=None)
     parser.add_argument("--eval-chunks", type=int, nargs="+", default=None)
     parser.add_argument("--batch-size", type=int, default=4)
+    parser.add_argument(
+        "--benchmark-version",
+        type=str,
+        default=None,
+        choices=["v2", "v3"],
+    )
     parser.add_argument("--device", type=str, default=None)
     args = parser.parse_args()
 
     cfg = load_config(args.config)
+    bench_ver = args.benchmark_version or cfg.data.benchmark_version
     device = torch.device(args.device or ("cuda" if torch.cuda.is_available() else "cpu"))
     base_model, tokenizer = load_base_model_and_tokenizer(cfg.model, device)
     dcm = DCMModel(base_model, cfg)
@@ -251,6 +260,7 @@ def main() -> None:
             num_episodes=num_episodes,
             batch_size=args.batch_size,
             device=device,
+            benchmark_version=bench_ver,
         )
 
 
