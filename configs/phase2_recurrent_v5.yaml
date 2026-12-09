@@ -1,0 +1,122 @@
+# Phase 2 v5 Recurrent Multi-Chunk DCM:
+# Dual-Target Value Memory (self_attn.v_proj + mlp.up_proj) with Exact Pre-Hook Inputs
+# + 128-Slot Eviction-Free Bank (up to N=8..10 chunks) + Balanced Multi-Hop & City Supervision
+
+model:
+  model_name: "Qwen/Qwen3-0.6B"
+  dtype: "bfloat16"
+  enable_thinking: false
+
+lora:
+  target_modules:
+    - "self_attn.v_proj"
+    - "mlp.up_proj"
+  layer_indices: null
+  static_rank: 0
+  static_alpha: 0.0
+  dynamic_rank: 128
+  dynamic_alpha: 128.0
+  dynamic_mode: "dynamic_ab"
+
+writer:
+  writer_type: "direct_kv"
+  writer_dim: 512
+  num_heads: 8
+  num_layers: 2
+  dropout: 0.0
+  init_scale: 0.02
+  a_init_scale: 0.02
+  b_init_scale: 0.005
+  pos_prior_init_scale: 8.0
+  val_skip_init: 0.02
+  val_prop_init: 0.02
+  val_mixer_layers: 0
+  bidir_chunk_layers: 2
+  whitened_keys: true
+  key_ridge_init: 0.1
+  key_ridge_floor: 0.01
+  use_input_layernorm: true
+  key_scale_init: 2.0
+  use_last_layer_hs: true
+  gate_init_bias: 1.0
+  max_memory_norm: null
+  recurrence_mode: "slot_bank"
+  num_write_queries: 32
+  chunk_write_topk: 12
+  per_layer_film: true
+  salience_threshold: 0.15
+  erase_theta_init: 0.65
+  erase_tau_init: 8.0
+  erase_key_dim: 64
+  erase_key_value_free: true
+  use_intra_dedup: false
+  folded_key_metric_rank: 128
+  key_metric_gain_init_std: 0.05
+  decoupled_key_router: true
+  learnable_router_temp: true
+  router_temp_init: 2.0
+  write_budget_target: null
+  write_budget_weight: 0.0
+  attn_repel_weight: 0.06
+  attn_repel_normalized: true
+  key_orth_weight: 0.25
+  key_orth_margin: 0.20
+  key_attn_entropy_weight: 0.025
+  gate_bimodal_weight: 0.025
+  eviction_age_penalty: 0.002
+  sparsity_weight: 0.0
+  capacity_dropout_choices:
+    - 64
+    - 96
+    - 128
+
+data:
+  train_samples: 0
+  val_samples: 24   # validation episodes (N=4 chunks, ~120 QA probes)
+  test_samples: 40  # test episodes per horizon (N=4 and N=8, ~200 QA probes each)
+  facts_per_chunk: 4
+  questions_per_chunk: 4
+  distractor_sentences: 2
+  difficulty: "full"
+  streaming_train: true
+  max_chunk_tokens: 256
+  max_query_tokens: 192
+  max_teacher_tokens: 2048
+  min_chunks: 3
+  max_chunks: 8
+  eval_chunks:
+    - 4
+    - 8
+  real_text_ratio: 0.15
+  max_episode_teacher_tokens: 2048
+  benchmark_version: "v3"
+  train_extra_mid_qa: true
+  train_extra_hop_qa: true
+  train_city_attr_prob: 0.45
+  seed: 242
+
+train:
+  output_dir: "runs/phase2_recurrent_v5"
+  init_from: "runs/phase2_recurrent_v4/best.pt"
+  batch_size: 2
+  grad_accum_steps: 4
+  lr: 0.00025
+  writer_lr: 0.00025
+  weight_decay: 0.01
+  warmup_steps: 100
+  max_steps: 2500
+  eval_every: 250
+  log_every: 20
+  grad_clip: 1.0
+  lambda_kd: 1.0
+  lambda_lm: 1.0
+  kd_temperature: 1.0
+  kd_top_k: 256
+  intermediate_eval_chunk: 2
+  student_grad_checkpointing: true
+  reset_gates_on_warmstart: false
+  override_gate_bias_on_warmstart: false
+  confidence_gated_kd: true
+  random_intermediate_chunk: true
+  max_new_tokens: 32
+  seed: 242

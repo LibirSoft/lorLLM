@@ -182,6 +182,16 @@ def _make_kv_qa(
     )
 
 
+def _pick_attr_kind(
+    rng: random.Random, city_attr_prob: Optional[float] = None
+) -> str:
+    if city_attr_prob is None:
+        return rng.choice(["pin", "code", "city"])
+    if rng.random() < float(city_attr_prob):
+        return "city"
+    return rng.choice(["pin", "code"])
+
+
 def generate_multi_chunk_episode(
     split: str,
     num_chunks: int = 4,
@@ -191,6 +201,8 @@ def generate_multi_chunk_episode(
     distractors_per_chunk: int = 2,
     benchmark_version: str = "v2",
     extra_mid_qa: bool = False,
+    extra_hop_qa: bool = False,
+    city_attr_prob: Optional[float] = None,
 ) -> MultiChunkEpisode:
     """Generate one split-disjoint N-chunk episode exercising retention, updates, and multi-hop."""
     if split not in SPLIT_POOLS:
@@ -335,7 +347,7 @@ def generate_multi_chunk_episode(
     chunk_sentences[num_chunks - 1].extend(
         _kv_sentence(rng, rec_name, rec_city, rec_role, rec_code, rec_pin)
     )
-    rec_kind = rng.choice(["pin", "code", "city"])
+    rec_kind = _pick_attr_kind(rng, city_attr_prob)
     recent_final_qa = _make_kv_qa(
         rec_name,
         rec_city,
@@ -371,6 +383,22 @@ def generate_multi_chunk_episode(
         source_chunk=0,
         eval_chunk=num_chunks,
     )
+    extra_hop_final_qa: Optional[EpisodeQA] = None
+    if extra_hop_qa and len(hop_people) >= 2:
+        other_hop_indices = [
+            i for i in range(len(hop_people)) if i != target_hop_idx
+        ]
+        target_hop_idx_2 = rng.choice(other_hop_indices)
+        extra_hop_final_qa = EpisodeQA(
+            question=(
+                f"What is the master key for the project led by {hop_people[target_hop_idx_2]}? "
+                f"Reply with only the exact key."
+            ),
+            answer=hop_keys[target_hop_idx_2],
+            task_type="cross_chunk_multihop",
+            source_chunk=0,
+            eval_chunk=num_chunks,
+        )
 
     # 6. Intermediate chunks (1..N-2) + optional pure-distractor chunk for salience training.
     mid_records: list[tuple[int, str, str, str, str]] = []
@@ -445,10 +473,12 @@ def generate_multi_chunk_episode(
         )
 
     final_qas = [early_final_qa, recent_final_qa, upd_final_qa, hop_final_qa]
+    if extra_hop_final_qa is not None:
+        final_qas.append(extra_hop_final_qa)
     if mid_records:
         first_idx = rng.randrange(len(mid_records))
         m_c, m_name, m_city, m_code, m_pin = mid_records[first_idx]
-        first_kind = rng.choice(["pin", "code", "city"])
+        first_kind = _pick_attr_kind(rng, city_attr_prob)
         final_qas.append(
             _make_kv_qa(
                 m_name,
@@ -466,7 +496,7 @@ def generate_multi_chunk_episode(
                 other_indices = [i for i in range(len(mid_records)) if i != first_idx]
                 second_idx = rng.choice(other_indices)
                 m2_c, m2_name, m2_city, m2_code, m2_pin = mid_records[second_idx]
-                second_kind = rng.choice(["pin", "code", "city"])
+                second_kind = _pick_attr_kind(rng, city_attr_prob)
             else:
                 m2_c, m2_name, m2_city, m2_code, m2_pin = mid_records[first_idx]
                 second_kind = rng.choice(
@@ -638,6 +668,8 @@ def sample_multi_chunk_batch(
     distractors_per_chunk: int = 2,
     benchmark_version: str = "v2",
     extra_mid_qa: bool = False,
+    extra_hop_qa: bool = False,
+    city_attr_prob: Optional[float] = None,
 ) -> list[MultiChunkEpisode]:
     """Sample a homogeneous-N batch of synthetic (and optionally WikiText) episodes."""
     episodes: list[MultiChunkEpisode] = []
@@ -657,6 +689,8 @@ def sample_multi_chunk_batch(
                         distractors_per_chunk=distractors_per_chunk,
                         benchmark_version=benchmark_version,
                         extra_mid_qa=extra_mid_qa,
+                        extra_hop_qa=extra_hop_qa,
+                        city_attr_prob=city_attr_prob,
                     )
                 )
         return episodes
@@ -671,6 +705,8 @@ def sample_multi_chunk_batch(
                 distractors_per_chunk=distractors_per_chunk,
                 benchmark_version=benchmark_version,
                 extra_mid_qa=extra_mid_qa,
+                extra_hop_qa=extra_hop_qa,
+                city_attr_prob=city_attr_prob,
             )
         )
     return episodes

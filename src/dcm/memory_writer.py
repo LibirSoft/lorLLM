@@ -179,6 +179,7 @@ class PerceiverMemoryWriter(nn.Module):
         hidden_states_by_layer: Sequence[torch.Tensor],
         chunk_attention_mask: torch.Tensor,
         prev_memory: Optional[DynamicMemoryState] = None,
+        target_inputs: Optional[dict[str, torch.Tensor]] = None,
     ) -> DynamicMemoryState:
         """Encode chunk hidden states into a new or recurrently updated DynamicMemoryState."""
         # Shape: (B, N_targets, T_c, hidden_size)
@@ -535,7 +536,10 @@ class DirectKVMemoryWriter(nn.Module):
                 )
 
             b_gate = nn.Linear(hidden_size * 2, 1)
-            nn.init.zeros_(b_gate.weight)
+            if self.chunk_write_topk is not None:
+                nn.init.normal_(b_gate.weight, std=1e-3)
+            else:
+                nn.init.zeros_(b_gate.weight)
             nn.init.constant_(b_gate.bias, writer_cfg.gate_init_bias)
             self.b_gates[head_key] = b_gate
 
@@ -646,13 +650,17 @@ class DirectKVMemoryWriter(nn.Module):
         )
 
     def _gather_layer_inputs(
-        self, hidden_states_by_layer: Sequence[torch.Tensor]
+        self,
+        hidden_states_by_layer: Sequence[torch.Tensor],
+        target_inputs: Optional[dict[str, torch.Tensor]] = None,
     ) -> torch.Tensor:
         """Stack input hidden states entering each target decoder layer: (B, N_targets, T_c, D)."""
         num_hs = len(hidden_states_by_layer)
         per_target: list[torch.Tensor] = []
         for spec in self.target_specs:
-            if 0 <= spec.layer_idx < num_hs:
+            if target_inputs is not None and spec.name in target_inputs:
+                per_target.append(target_inputs[spec.name])
+            elif 0 <= spec.layer_idx < num_hs:
                 per_target.append(hidden_states_by_layer[spec.layer_idx])
             else:
                 per_target.append(hidden_states_by_layer[-1])
@@ -705,11 +713,12 @@ class DirectKVMemoryWriter(nn.Module):
         chunk_attention_mask: torch.Tensor,
         prev_memory: Optional[DynamicMemoryState] = None,
         capacity_limit: Optional[int] = None,
+        target_inputs: Optional[dict[str, torch.Tensor]] = None,
     ) -> DynamicMemoryState:
         device = self.base_queries.device
-        h_in = self._gather_layer_inputs(hidden_states_by_layer).to(
-            device=device, dtype=torch.float32
-        )
+        h_in = self._gather_layer_inputs(
+            hidden_states_by_layer, target_inputs=target_inputs
+        ).to(device=device, dtype=torch.float32)
         batch_size, num_targets, seq_len, _ = h_in.shape
 
         valid_mask = chunk_attention_mask.to(device=device).bool()

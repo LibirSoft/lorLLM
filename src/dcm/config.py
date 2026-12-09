@@ -97,6 +97,8 @@ class DataConfig:
     max_episode_teacher_tokens: int = 2048
     benchmark_version: str = "v2"
     train_extra_mid_qa: bool = False
+    train_extra_hop_qa: bool = False
+    train_city_attr_prob: Optional[float] = None
     seed: int = 42
 
 

@@ -419,7 +419,8 @@ def main() -> None:
     if hasattr(dcm.writer, "erase_theta_logits") and dcm.writer.erase_theta_logits:
         th_vals = [torch.sigmoid(p.detach()).mean().item() for p in dcm.writer.erase_theta_logits.values()]
         tau_vals = [(F.softplus(p.detach()) + 1.0).mean().item() for p in dcm.writer.erase_tau_logits.values()]
-        r_vals = [(F.softplus(p.detach()) + 0.02).mean().item() for p in dcm.writer.key_ridge_logits.values()]
+        ridge_floor = float(getattr(dcm.writer, "key_ridge_floor", 0.02))
+        r_vals = [(F.softplus(p.detach()) + ridge_floor).mean().item() for p in dcm.writer.key_ridge_logits.values()]
         s_vals = [torch.exp(p.detach()).mean().item() for p in dcm.writer.key_log_scales.values()]
         print(
             f"[Learned Params] theta={sum(th_vals)/len(th_vals):.4f} | tau={sum(tau_vals)/len(tau_vals):.2f} | "

@@ -150,6 +150,54 @@ class DCMModel(nn.Module):
                 hidden_states = _apply_layer_input_norms(self.base_model, hidden_states)
         return hidden_states
 
+    def encode_chunk_with_target_inputs(
+        self,
+        chunk_input_ids: torch.Tensor,
+        chunk_attention_mask: torch.Tensor,
+        apply_input_layernorm: bool = False,
+    ) -> tuple[tuple[torch.Tensor, ...], dict[str, torch.Tensor]]:
+        """Run frozen base model and capture exact pre-hook inputs for MLP targets."""
+        hidden_size = int(self.base_model.config.hidden_size)
+        mlp_names = {
+            sp.name
+            for sp in self.target_specs
+            if "mlp." in sp.suffix and sp.in_features == hidden_size
+        }
+        captured_inputs: dict[str, torch.Tensor] = {}
+        hooks: list[Any] = []
+        if mlp_names:
+            for module in self.base_model.modules():
+                if (
+                    isinstance(module, DynamicLoRALinear)
+                    and module.module_name in mlp_names
+                ):
+                    def _hook(
+                        _mod: nn.Module,
+                        inp: tuple[Any, ...],
+                        name: str = module.module_name,
+                    ) -> None:
+                        if inp and isinstance(inp[0], torch.Tensor):
+                            captured_inputs[name] = inp[0].detach()
+
+                    hooks.append(module.register_forward_pre_hook(_hook))
+        try:
+            with torch.no_grad(), self.manager.base_only():
+                outputs = self.base_model(
+                    input_ids=chunk_input_ids,
+                    attention_mask=chunk_attention_mask,
+                    output_hidden_states=True,
+                    use_cache=False,
+                )
+                hidden_states = outputs.hidden_states
+                if apply_input_layernorm:
+                    hidden_states = _apply_layer_input_norms(
+                        self.base_model, hidden_states
+                    )
+        finally:
+            for hook in hooks:
+                hook.remove()
+        return hidden_states, captured_inputs
+
     def write_memory(
         self,
         chunk_input_ids: torch.Tensor,
@@ -162,6 +210,23 @@ class DCMModel(nn.Module):
             self.cfg.writer.use_input_layernorm
             and self.cfg.writer.writer_type == "direct_kv"
         )
+        need_target_hooks = bool(
+            self.cfg.writer.writer_type == "direct_kv"
+            and any("mlp." in sp.suffix for sp in self.target_specs)
+        )
+        if need_target_hooks:
+            hidden_states, target_inputs = self.encode_chunk_with_target_inputs(
+                chunk_input_ids,
+                chunk_attention_mask,
+                apply_input_layernorm=apply_norm,
+            )
+            return self.writer(
+                hidden_states,
+                chunk_attention_mask,
+                prev_memory=prev_memory,
+                capacity_limit=capacity_limit,
+                target_inputs=target_inputs,
+            )
         hidden_states = self.encode_chunk_hidden_states(
             chunk_input_ids,
             chunk_attention_mask,
@@ -350,6 +415,33 @@ class DCMModel(nn.Module):
                 for k, v in writer_sd.items()
                 if k in cur_sd and cur_sd[k].shape == v.shape
             }
+            if (
+                "suffix_emb.weight" in writer_sd
+                and "suffix_emb.weight" in cur_sd
+                and writer_sd["suffix_emb.weight"].shape != cur_sd["suffix_emb.weight"].shape
+                and writer_sd["suffix_emb.weight"].shape[1] == cur_sd["suffix_emb.weight"].shape[1]
+                and hasattr(self.writer, "suffix_to_id")
+            ):
+                old_targets = (
+                    payload.get("config", {}).get("lora", {}).get("target_modules")
+                )
+                if isinstance(old_targets, list):
+                    old_unique = sorted(set(old_targets))
+                    if len(old_unique) == writer_sd["suffix_emb.weight"].shape[0]:
+                        merged_emb = cur_sd["suffix_emb.weight"].detach().clone()
+                        transferred: list[str] = []
+                        for old_idx, old_sfx in enumerate(old_unique):
+                            if old_sfx in self.writer.suffix_to_id:
+                                new_idx = self.writer.suffix_to_id[old_sfx]
+                                merged_emb[new_idx].copy_(
+                                    writer_sd["suffix_emb.weight"][old_idx].to(
+                                        device=merged_emb.device, dtype=merged_emb.dtype
+                                    )
+                                )
+                                transferred.append(old_sfx)
+                        if transferred:
+                            compatible["suffix_emb.weight"] = merged_emb
+                            print(f"[DCM] Transferred suffix_emb rows for {transferred}")
             skipped = [k for k in writer_sd if k not in compatible]
             res = self.writer.load_state_dict(compatible, strict=False)
             print(

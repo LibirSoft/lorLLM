@@ -666,6 +666,116 @@ class TestSlotBankMath(unittest.TestCase):
             float(w_fresh.key_router_log_temp.grad.abs().sum().item()), 0.0
         )
 
+    def test_v5_dual_target_vproj_and_mlp_up_proj_and_warmstart(self) -> None:
+        import torch
+
+        from dcm.config import WriterConfig
+        from dcm.dynamic_lora import TargetModuleSpec
+        from dcm.memory_writer import DirectKVMemoryWriter
+
+        torch.manual_seed(73)
+        B, L, T_c, D = 2, 2, 10, 16
+        specs: list[TargetModuleSpec] = []
+        for i in range(L):
+            specs.append(
+                TargetModuleSpec(
+                    name=f"model.layers.{i}.self_attn.v_proj",
+                    layer_idx=i,
+                    suffix="self_attn.v_proj",
+                    in_features=D,
+                    out_features=D,
+                )
+            )
+            specs.append(
+                TargetModuleSpec(
+                    name=f"model.layers.{i}.mlp.up_proj",
+                    layer_idx=i,
+                    suffix="mlp.up_proj",
+                    in_features=D,
+                    out_features=D * 3,
+                )
+            )
+
+        v5_cfg = WriterConfig(
+            writer_type="direct_kv",
+            writer_dim=16,
+            num_heads=4,
+            bidir_chunk_layers=0,
+            whitened_keys=True,
+            use_input_layernorm=True,
+            recurrence_mode="slot_bank",
+            num_write_queries=16,
+            chunk_write_topk=12,
+            per_layer_film=True,
+            gate_init_bias=1.0,
+            erase_key_dim=8,
+            erase_key_value_free=True,
+            folded_key_metric_rank=4,
+            key_metric_gain_init_std=0.05,
+            decoupled_key_router=True,
+            learnable_router_temp=True,
+            router_temp_init=2.0,
+            attn_repel_weight=0.06,
+            attn_repel_normalized=True,
+            key_orth_weight=0.25,
+            key_orth_margin=0.20,
+            key_attn_entropy_weight=0.025,
+            gate_bimodal_weight=0.025,
+            key_ridge_floor=0.01,
+            use_intra_dedup=False,
+        )
+        writer = DirectKVMemoryWriter(
+            D, L, specs, dynamic_rank=128, dynamic_mode="dynamic_ab", writer_cfg=v5_cfg
+        )
+        hs = tuple(torch.randn(B, T_c, D) for _ in range(L + 1))
+        mask = torch.ones(B, T_c, dtype=torch.long)
+
+        # Verify target_inputs is actually used for mlp.up_proj instead of hidden_states[l].
+        mlp_targets_a = {
+            f"model.layers.{i}.mlp.up_proj": torch.randn(B, T_c, D) for i in range(L)
+        }
+        mlp_targets_b = {
+            f"model.layers.{i}.mlp.up_proj": torch.randn(B, T_c, D) * 3.0
+            for i in range(L)
+        }
+        mem_a = writer(hs, mask, target_inputs=mlp_targets_a)
+        mem_b = writer(hs, mask, target_inputs=mlp_targets_b)
+
+        mlp_name0 = "model.layers.0.mlp.up_proj"
+        v_name0 = "model.layers.0.self_attn.v_proj"
+        self.assertEqual(mem_a.layers[mlp_name0].B.shape, (B, D * 3, 12))
+        self.assertEqual(mem_a.layers[mlp_name0].A.shape, (B, 12, D))
+        self.assertFalse(
+            torch.allclose(mem_a.layers[mlp_name0].K_bank, mem_b.layers[mlp_name0].K_bank)
+        )
+        self.assertTrue(
+            torch.allclose(mem_a.layers[v_name0].K_bank, mem_b.layers[v_name0].K_bank)
+        )
+
+        # Verify gradients flow through both self_attn.v_proj and mlp.up_proj parameter groups.
+        loss = (
+            sum((st.A ** 2).sum() + (st.B ** 2).sum() for st in mem_a.layers.values())
+            + mem_a.key_orth_loss
+            + mem_a.attn_repel_loss
+            + mem_a.key_attn_entropy_loss
+            + mem_a.gate_bimodal_loss
+        )
+        loss.backward()
+        v_hk = "self_attn__v_proj__16x16"
+        mlp_hk = "mlp__up_proj__16x48"
+        for hk in (v_hk, mlp_hk):
+            for p_dict_name in ("val_mlps", "b_gates", "key_mlps", "key_metric_gains"):
+                params = list(getattr(writer, p_dict_name)[hk].parameters()) if isinstance(getattr(writer, p_dict_name)[hk], torch.nn.Module) else [getattr(writer, p_dict_name)[hk]]
+                self.assertTrue(
+                    all(
+                        p.grad is not None
+                        and torch.isfinite(p.grad).all().item()
+                        and p.grad.abs().sum().item() > 0.0
+                        for p in params
+                    ),
+                    f"Missing grad for {p_dict_name}[{hk}]",
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

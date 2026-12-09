@@ -334,6 +334,8 @@ def main() -> None:
             distractors_per_chunk=cfg.data.distractor_sentences,
             benchmark_version=cfg.data.benchmark_version,
             extra_mid_qa=cfg.data.train_extra_mid_qa,
+            extra_hop_qa=cfg.data.train_extra_hop_qa,
+            city_attr_prob=cfg.data.train_city_attr_prob,
         )
         batch = collator(episodes)
 

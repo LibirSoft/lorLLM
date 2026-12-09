@@ -189,6 +189,59 @@ class TestMultiChunkData(unittest.TestCase):
             self.assertTrue(v4_cfg.train.override_gate_bias_on_warmstart)
             self.assertFalse(v4_cfg.train.reset_gates_on_warmstart)
 
+    def test_v5_extra_hop_city_bias_and_config(self) -> None:
+        for n_chunks in (3, 4, 5, 6, 7, 8):
+            for idx in range(4):
+                ep_default = generate_multi_chunk_episode(
+                    split="train",
+                    num_chunks=n_chunks,
+                    rng=random.Random(1200 + idx),
+                    benchmark_version="v3",
+                    extra_mid_qa=False,
+                    extra_hop_qa=False,
+                    city_attr_prob=None,
+                )
+                ep_v4_compat = generate_multi_chunk_episode(
+                    split="train",
+                    num_chunks=n_chunks,
+                    rng=random.Random(1200 + idx),
+                    benchmark_version="v3",
+                )
+                self.assertEqual(ep_default, ep_v4_compat)
+
+                ep_v5 = generate_multi_chunk_episode(
+                    split="train",
+                    num_chunks=n_chunks,
+                    rng=random.Random(1200 + idx),
+                    benchmark_version="v3",
+                    extra_mid_qa=True,
+                    extra_hop_qa=True,
+                    city_attr_prob=0.45,
+                )
+                self.assertEqual(len(ep_v5.final_qas), 7)
+                self.assertEqual(
+                    sum(1 for q in ep_v5.final_qas if q.task_type == "mid_recall"), 2
+                )
+                hop_qas = [
+                    q for q in ep_v5.final_qas if q.task_type == "cross_chunk_multihop"
+                ]
+                self.assertEqual(len(hop_qas), 2)
+                self.assertNotEqual(hop_qas[0].question, hop_qas[1].question)
+
+        v5_cfg_path = REPO_ROOT / "configs" / "phase2_recurrent_v5.yaml"
+        self.assertTrue(v5_cfg_path.is_file())
+        if importlib.util.find_spec("yaml") is not None:
+            v5_cfg = load_config(v5_cfg_path)
+            self.assertEqual(
+                v5_cfg.lora.target_modules, ["self_attn.v_proj", "mlp.up_proj"]
+            )
+            self.assertEqual(v5_cfg.lora.dynamic_rank, 128)
+            self.assertEqual(v5_cfg.data.max_chunks, 8)
+            self.assertTrue(v5_cfg.data.train_extra_mid_qa)
+            self.assertTrue(v5_cfg.data.train_extra_hop_qa)
+            self.assertEqual(v5_cfg.data.train_city_attr_prob, 0.45)
+            self.assertEqual(v5_cfg.train.init_from, "runs/phase2_recurrent_v4/best.pt")
+
 
 if __name__ == "__main__":
     unittest.main()
