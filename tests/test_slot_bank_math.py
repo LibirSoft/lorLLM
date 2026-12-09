@@ -847,7 +847,7 @@ class TestSlotBankMath(unittest.TestCase):
         # (b) Dead-zone erase yields exact 0.0 for sim <= theta - margin.
         theta = torch.tensor(0.78)
         tau = torch.tensor(14.0)
-        sims = torch.tensor([0.20, 0.50, 0.66, 0.78, 0.90])
+        sims = torch.tensor([0.20, 0.50, 0.65, 0.78, 0.90])
         gated = w_with_conv._deadzone_erase_gate(sims, theta, tau)
         self.assertEqual(float(gated[0].item()), 0.0)
         self.assertEqual(float(gated[1].item()), 0.0)
