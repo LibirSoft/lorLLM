@@ -190,6 +190,7 @@ def generate_multi_chunk_episode(
     intermediate_eval_chunk: int = 2,
     distractors_per_chunk: int = 2,
     benchmark_version: str = "v2",
+    extra_mid_qa: bool = False,
 ) -> MultiChunkEpisode:
     """Generate one split-disjoint N-chunk episode exercising retention, updates, and multi-hop."""
     if split not in SPLIT_POOLS:
@@ -445,19 +446,44 @@ def generate_multi_chunk_episode(
 
     final_qas = [early_final_qa, recent_final_qa, upd_final_qa, hop_final_qa]
     if mid_records:
-        m_c, m_name, m_city, m_code, m_pin = rng.choice(mid_records)
+        first_idx = rng.randrange(len(mid_records))
+        m_c, m_name, m_city, m_code, m_pin = mid_records[first_idx]
+        first_kind = rng.choice(["pin", "code", "city"])
         final_qas.append(
             _make_kv_qa(
                 m_name,
                 m_city,
                 m_code,
                 m_pin,
-                kind=rng.choice(["pin", "code", "city"]),
+                kind=first_kind,
                 task_type="mid_recall",
                 source_chunk=m_c,
                 eval_chunk=num_chunks,
             )
         )
+        if extra_mid_qa:
+            if len(mid_records) >= 2:
+                other_indices = [i for i in range(len(mid_records)) if i != first_idx]
+                second_idx = rng.choice(other_indices)
+                m2_c, m2_name, m2_city, m2_code, m2_pin = mid_records[second_idx]
+                second_kind = rng.choice(["pin", "code", "city"])
+            else:
+                m2_c, m2_name, m2_city, m2_code, m2_pin = mid_records[first_idx]
+                second_kind = rng.choice(
+                    [k for k in ("pin", "code", "city") if k != first_kind]
+                )
+            final_qas.append(
+                _make_kv_qa(
+                    m2_name,
+                    m2_city,
+                    m2_code,
+                    m2_pin,
+                    kind=second_kind,
+                    task_type="mid_recall",
+                    source_chunk=m2_c,
+                    eval_chunk=num_chunks,
+                )
+            )
 
     return MultiChunkEpisode(
         chunks=chunks,
@@ -611,6 +637,7 @@ def sample_multi_chunk_batch(
     intermediate_eval_chunk: int = 2,
     distractors_per_chunk: int = 2,
     benchmark_version: str = "v2",
+    extra_mid_qa: bool = False,
 ) -> list[MultiChunkEpisode]:
     """Sample a homogeneous-N batch of synthetic (and optionally WikiText) episodes."""
     episodes: list[MultiChunkEpisode] = []
@@ -629,6 +656,7 @@ def sample_multi_chunk_batch(
                         intermediate_eval_chunk=intermediate_eval_chunk,
                         distractors_per_chunk=distractors_per_chunk,
                         benchmark_version=benchmark_version,
+                        extra_mid_qa=extra_mid_qa,
                     )
                 )
         return episodes
@@ -642,6 +670,7 @@ def sample_multi_chunk_batch(
                 intermediate_eval_chunk=intermediate_eval_chunk,
                 distractors_per_chunk=distractors_per_chunk,
                 benchmark_version=benchmark_version,
+                extra_mid_qa=extra_mid_qa,
             )
         )
     return episodes

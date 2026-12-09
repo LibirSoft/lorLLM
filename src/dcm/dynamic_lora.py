@@ -50,11 +50,17 @@ class DynamicMemoryState:
         write_sparsity: Optional[torch.Tensor] = None,
         write_budget_loss: Optional[torch.Tensor] = None,
         attn_repel_loss: Optional[torch.Tensor] = None,
+        key_orth_loss: Optional[torch.Tensor] = None,
+        key_attn_entropy_loss: Optional[torch.Tensor] = None,
+        gate_bimodal_loss: Optional[torch.Tensor] = None,
     ) -> None:
         self.layers: dict[str, DynamicLayerState] = layers or {}
         self.write_sparsity: Optional[torch.Tensor] = write_sparsity
         self.write_budget_loss: Optional[torch.Tensor] = write_budget_loss
         self.attn_repel_loss: Optional[torch.Tensor] = attn_repel_loss
+        self.key_orth_loss: Optional[torch.Tensor] = key_orth_loss
+        self.key_attn_entropy_loss: Optional[torch.Tensor] = key_attn_entropy_loss
+        self.gate_bimodal_loss: Optional[torch.Tensor] = gate_bimodal_loss
 
     @property
     def num_layers(self) -> int:
@@ -93,6 +99,15 @@ class DynamicMemoryState:
             attn_repel_loss=self.attn_repel_loss.detach()
             if self.attn_repel_loss is not None
             else None,
+            key_orth_loss=self.key_orth_loss.detach()
+            if self.key_orth_loss is not None
+            else None,
+            key_attn_entropy_loss=self.key_attn_entropy_loss.detach()
+            if self.key_attn_entropy_loss is not None
+            else None,
+            gate_bimodal_loss=self.gate_bimodal_loss.detach()
+            if self.gate_bimodal_loss is not None
+            else None,
         )
 
     def to(
@@ -130,6 +145,15 @@ class DynamicMemoryState:
             else None,
             attn_repel_loss=self.attn_repel_loss.to(device=device)
             if self.attn_repel_loss is not None
+            else None,
+            key_orth_loss=self.key_orth_loss.to(device=device)
+            if self.key_orth_loss is not None
+            else None,
+            key_attn_entropy_loss=self.key_attn_entropy_loss.to(device=device)
+            if self.key_attn_entropy_loss is not None
+            else None,
+            gate_bimodal_loss=self.gate_bimodal_loss.to(device=device)
+            if self.gate_bimodal_loss is not None
             else None,
         )
 
@@ -181,6 +205,9 @@ class DynamicMemoryState:
             write_sparsity=self.write_sparsity,
             write_budget_loss=self.write_budget_loss,
             attn_repel_loss=self.attn_repel_loss,
+            key_orth_loss=self.key_orth_loss,
+            key_attn_entropy_loss=self.key_attn_entropy_loss,
+            gate_bimodal_loss=self.gate_bimodal_loss,
         )
 
     def roll_batch(self, shift: int = 1) -> "DynamicMemoryState":
@@ -210,6 +237,9 @@ class DynamicMemoryState:
             write_sparsity=self.write_sparsity,
             write_budget_loss=self.write_budget_loss,
             attn_repel_loss=self.attn_repel_loss,
+            key_orth_loss=self.key_orth_loss,
+            key_attn_entropy_loss=self.key_attn_entropy_loss,
+            gate_bimodal_loss=self.gate_bimodal_loss,
         )
 
 

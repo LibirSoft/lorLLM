@@ -339,6 +339,22 @@ class DirectKVMemoryWriter(nn.Module):
         self.write_budget_target = writer_cfg.write_budget_target
         self.write_budget_weight = float(writer_cfg.write_budget_weight)
         self.attn_repel_weight = float(writer_cfg.attn_repel_weight)
+        self.chunk_write_topk = (
+            int(writer_cfg.chunk_write_topk)
+            if writer_cfg.chunk_write_topk is not None
+            else None
+        )
+        self.learnable_router_temp = bool(writer_cfg.learnable_router_temp)
+        self.router_temp_init = max(0.2, float(writer_cfg.router_temp_init))
+        self.attn_repel_normalized = bool(writer_cfg.attn_repel_normalized)
+        self.key_orth_weight = float(writer_cfg.key_orth_weight)
+        self.key_orth_margin = float(writer_cfg.key_orth_margin)
+        self.key_attn_entropy_weight = float(writer_cfg.key_attn_entropy_weight)
+        self.gate_bimodal_weight = float(writer_cfg.gate_bimodal_weight)
+        self.key_metric_gain_init_std = max(
+            0.0, float(writer_cfg.key_metric_gain_init_std)
+        )
+        self.key_ridge_floor = max(1e-4, float(writer_cfg.key_ridge_floor))
 
         unique_suffixes = sorted({spec.suffix for spec in self.target_specs})
         self.suffix_to_id = {sfx: idx for idx, sfx in enumerate(unique_suffixes)}
@@ -364,6 +380,19 @@ class DirectKVMemoryWriter(nn.Module):
             self.key_router_q_proj = None
             self.key_router_k_proj = None
             self.key_router_k_norm = None
+
+        if self.learnable_router_temp:
+            self.router_log_temp: Optional[nn.Parameter] = nn.Parameter(
+                torch.full((1,), math.log(self.router_temp_init))
+            )
+            self.key_router_log_temp: Optional[nn.Parameter] = (
+                nn.Parameter(torch.full((1,), math.log(self.router_temp_init)))
+                if self.decoupled_key_router
+                else None
+            )
+        else:
+            self.router_log_temp = None
+            self.key_router_log_temp = None
 
         self.base_queries = nn.Parameter(
             torch.randn(1, self.num_write_queries, self.writer_dim) * 0.02
@@ -545,7 +574,9 @@ class DirectKVMemoryWriter(nn.Module):
                     torch.full((1,), math.log(max(1e-5, init_scale)))
                 )
                 if self.whitened_keys:
-                    ridge_delta = max(1e-3, float(writer_cfg.key_ridge_init) - 0.02)
+                    ridge_delta = max(
+                        1e-3, float(writer_cfg.key_ridge_init) - self.key_ridge_floor
+                    )
                     self.key_ridge_logits[head_key] = nn.Parameter(
                         torch.full((1,), math.log(math.expm1(ridge_delta)))
                     )
@@ -567,9 +598,14 @@ class DirectKVMemoryWriter(nn.Module):
                         nn.init.orthogonal_(v_param)
                         self.key_metric_u[head_key] = u_param
                         self.key_metric_v[head_key] = v_param
-                        self.key_metric_gains[head_key] = nn.Parameter(
+                        gains_param = nn.Parameter(
                             torch.zeros(num_group_layers, self.folded_key_metric_rank)
                         )
+                        if self.key_metric_gain_init_std > 0.0:
+                            nn.init.normal_(
+                                gains_param, mean=0.0, std=self.key_metric_gain_init_std
+                            )
+                        self.key_metric_gains[head_key] = gains_param
                     self.erase_theta_logits[head_key] = nn.Parameter(
                         torch.full(
                             (1, num_group_layers, 1, 1),
@@ -728,6 +764,8 @@ class DirectKVMemoryWriter(nn.Module):
         logits = torch.matmul(router_q, router_k.transpose(-1, -2)) / math.sqrt(
             self.writer_dim
         )
+        if self.router_log_temp is not None:
+            logits = logits * torch.exp(self.router_log_temp.clamp(-1.0, 2.5))
 
         # Normalized token positions [0, 1] for valid tokens + Gaussian anchor bias.
         valid_counts = valid_mask.sum(dim=1, keepdim=True).float()
@@ -760,15 +798,19 @@ class DirectKVMemoryWriter(nn.Module):
                     self.key_router_k_proj, h_in_router, h_last_ctx, self.hidden_size
                 )
             )
-            logits_key = logits + torch.matmul(
-                q_key_delta, k_key.transpose(-1, -2)
-            ) / math.sqrt(self.writer_dim)
+            k_dot = torch.matmul(q_key_delta, k_key.transpose(-1, -2)) / math.sqrt(
+                self.writer_dim
+            )
+            if self.key_router_log_temp is not None:
+                k_dot = k_dot * torch.exp(self.key_router_log_temp.clamp(-1.0, 2.5))
+            logits_key = logits + k_dot
             logits_key = logits_key.masked_fill(
                 ~valid_mask.view(batch_size, 1, 1, seq_len), -1e9
             )
             alpha_key = torch.softmax(logits_key, dim=-1)
             k_pool = torch.einsum("bnrt,bntd->bnrd", alpha_key, h_in_key)
         else:
+            alpha_key = None
             k_pool = torch.einsum("bnrt,bntd->bnrd", alpha, h_in_key)
 
         if self.val_mixer_layers > 0:
@@ -806,6 +848,9 @@ class DirectKVMemoryWriter(nn.Module):
         sparsity_terms: list[torch.Tensor] = []
         budget_terms: list[torch.Tensor] = []
         repel_terms: list[torch.Tensor] = []
+        orth_terms: list[torch.Tensor] = []
+        entropy_terms: list[torch.Tensor] = []
+        bimodal_terms: list[torch.Tensor] = []
 
         for head_key, in_feat, out_feat, indices in self._group_specs:
             idx_tensor = torch.tensor(indices, device=device, dtype=torch.long)
@@ -928,13 +973,47 @@ class DirectKVMemoryWriter(nn.Module):
                     w_cand = w_hat * (1.0 - e_intra)
                 else:
                     w_cand = w_hat
+
+                alpha_grp = alpha.index_select(1, idx_tensor).index_select(2, pos_order)
+                alpha_key_grp = (
+                    (alpha_key if alpha_key is not None else alpha)
+                    .index_select(1, idx_tensor)
+                    .index_select(2, pos_order)
+                )
+                if (
+                    self.chunk_write_topk is not None
+                    and 0 < self.chunk_write_topk < w_cand.shape[-1]
+                ):
+                    k_keep = self.chunk_write_topk
+                    top_c = torch.topk(w_cand, k=k_keep, dim=-1).indices  # (B, G, k_keep)
+                    k_cand = torch.gather(
+                        k_cand, 2, top_c.unsqueeze(-1).expand(-1, -1, -1, in_feat)
+                    )
+                    v_cand = torch.gather(
+                        v_cand, 3, top_c.unsqueeze(2).expand(-1, -1, out_feat, -1)
+                    )
+                    w_cand = torch.gather(w_cand, 2, top_c)
+                    if e_cand is not None:
+                        e_cand = torch.gather(
+                            e_cand,
+                            2,
+                            top_c.unsqueeze(-1).expand(-1, -1, -1, self.erase_key_dim),
+                        )
+                    alpha_grp = torch.gather(
+                        alpha_grp, 2, top_c.unsqueeze(-1).expand(-1, -1, -1, seq_len)
+                    )
+                    alpha_key_grp = torch.gather(
+                        alpha_key_grp,
+                        2,
+                        top_c.unsqueeze(-1).expand(-1, -1, -1, seq_len),
+                    )
+
                 if self.write_budget_target is not None:
                     chunk_writes = w_cand.sum(dim=-1)  # (B, G)
                     budget_terms.append(
                         F.relu(chunk_writes - float(self.write_budget_target)).square().mean()
                     )
                 if self.attn_repel_weight > 0.0 and w_cand.shape[-1] > 1:
-                    alpha_grp = alpha.index_select(1, idx_tensor).index_select(2, pos_order)
                     a_unit = F.normalize(alpha_grp, p=2, dim=-1, eps=1e-6)
                     cos_mat = torch.matmul(a_unit, a_unit.transpose(-1, -2))
                     w_pair = w_cand.unsqueeze(-1) * w_cand.unsqueeze(-2)
@@ -943,9 +1022,27 @@ class DirectKVMemoryWriter(nn.Module):
                         1, 1, q_cnt, q_cnt
                     )
                     off_diag = (w_pair * cos_mat).masked_fill(eye_q, 0.0)
-                    repel_terms.append(
-                        (off_diag.sum(dim=(-2, -1)) / float(q_cnt * (q_cnt - 1))).mean()
+                    if self.attn_repel_normalized:
+                        denom = (
+                            w_pair.masked_fill(eye_q, 0.0)
+                            .sum(dim=(-2, -1))
+                            .clamp_min(1e-4)
+                        )
+                    else:
+                        denom = float(q_cnt * (q_cnt - 1))
+                    repel_terms.append((off_diag.sum(dim=(-2, -1)) / denom).mean())
+                if self.key_attn_entropy_weight > 0.0:
+                    ent = -(
+                        alpha_key_grp * alpha_key_grp.clamp_min(1e-8).log()
+                    ).sum(dim=-1) / math.log(max(2, seq_len))
+                    entropy_terms.append(
+                        (
+                            (ent * w_cand).sum(dim=-1)
+                            / w_cand.sum(dim=-1).clamp_min(1e-4)
+                        ).mean()
                     )
+                if self.gate_bimodal_weight > 0.0:
+                    bimodal_terms.append((4.0 * w_cand * (1.0 - w_cand)).mean())
                 cand_age = torch.zeros_like(w_cand)
 
                 first_name = self.target_specs[indices[0]].name
@@ -1065,13 +1162,29 @@ class DirectKVMemoryWriter(nn.Module):
 
                 r_cur = K_next.shape[2]
                 gram = torch.matmul(K_next, K_next.transpose(-1, -2))
+                if self.key_orth_weight > 0.0 and r_cur > 1:
+                    eye_r = torch.eye(r_cur, device=device, dtype=torch.bool).view(
+                        1, 1, r_cur, r_cur
+                    )
+                    u_pair = (u_next.unsqueeze(-1) * u_next.unsqueeze(-2)).masked_fill(
+                        eye_r, 0.0
+                    )
+                    excess = F.relu(
+                        gram.abs() - float(self.key_orth_margin)
+                    ).square().masked_fill(eye_r, 0.0)
+                    orth_terms.append(
+                        (
+                            (u_pair * excess).sum(dim=(-2, -1))
+                            / u_pair.sum(dim=(-2, -1)).clamp_min(1e-4)
+                        ).mean()
+                    )
                 eye = torch.eye(r_cur, device=device, dtype=torch.float32).view(
                     1, 1, r_cur, r_cur
                 )
                 ridge_logit = self.key_ridge_logits[head_key].view(1, 1, 1, 1)
                 if head_key in self.layer_ridge_deltas:
                     ridge_logit = ridge_logit + self.layer_ridge_deltas[head_key]
-                ridge = F.softplus(ridge_logit) + 0.02
+                ridge = F.softplus(ridge_logit) + self.key_ridge_floor
                 u_col = u_next.unsqueeze(-1)
                 scale = self.key_log_scales[head_key].view(1, 1, 1, 1)
                 if head_key in self.layer_key_scale_deltas:
@@ -1177,6 +1290,13 @@ class DirectKVMemoryWriter(nn.Module):
             write_sparsity=torch.stack(sparsity_terms).mean() if sparsity_terms else None,
             write_budget_loss=torch.stack(budget_terms).mean() if budget_terms else None,
             attn_repel_loss=torch.stack(repel_terms).mean() if repel_terms else None,
+            key_orth_loss=torch.stack(orth_terms).mean() if orth_terms else None,
+            key_attn_entropy_loss=torch.stack(entropy_terms).mean()
+            if entropy_terms
+            else None,
+            gate_bimodal_loss=torch.stack(bimodal_terms).mean()
+            if bimodal_terms
+            else None,
         )
 
 

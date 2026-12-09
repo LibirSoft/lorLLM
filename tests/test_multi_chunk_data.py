@@ -153,6 +153,42 @@ class TestMultiChunkData(unittest.TestCase):
             self.assertTrue(v3_cfg.train.reset_gates_on_warmstart)
             self.assertTrue(v3_cfg.train.confidence_gated_kd)
 
+    def test_v4_extra_mid_qa_and_config(self) -> None:
+        for n_chunks in (3, 4, 5, 6):
+            for idx in range(5):
+                ep_off = generate_multi_chunk_episode(
+                    split="train",
+                    num_chunks=n_chunks,
+                    rng=random.Random(900 + idx),
+                    benchmark_version="v3",
+                    extra_mid_qa=False,
+                )
+                ep_on = generate_multi_chunk_episode(
+                    split="train",
+                    num_chunks=n_chunks,
+                    rng=random.Random(900 + idx),
+                    benchmark_version="v3",
+                    extra_mid_qa=True,
+                )
+                self.assertEqual(len(ep_off.final_qas), 5)
+                self.assertEqual(len(ep_on.final_qas), 6)
+                self.assertEqual(
+                    sum(1 for q in ep_on.final_qas if q.task_type == "mid_recall"), 2
+                )
+
+        v4_cfg_path = REPO_ROOT / "configs" / "phase2_recurrent_v4.yaml"
+        self.assertTrue(v4_cfg_path.is_file())
+        if importlib.util.find_spec("yaml") is not None:
+            v4_cfg = load_config(v4_cfg_path)
+            self.assertEqual(v4_cfg.lora.dynamic_rank, 96)
+            self.assertEqual(v4_cfg.writer.chunk_write_topk, 12)
+            self.assertTrue(v4_cfg.writer.learnable_router_temp)
+            self.assertTrue(v4_cfg.writer.attn_repel_normalized)
+            self.assertGreater(v4_cfg.writer.key_orth_weight, 0.0)
+            self.assertTrue(v4_cfg.data.train_extra_mid_qa)
+            self.assertTrue(v4_cfg.train.override_gate_bias_on_warmstart)
+            self.assertFalse(v4_cfg.train.reset_gates_on_warmstart)
+
 
 if __name__ == "__main__":
     unittest.main()

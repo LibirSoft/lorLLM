@@ -64,6 +64,16 @@ class WriterConfig:
     write_budget_target: Optional[float] = None
     write_budget_weight: float = 0.0
     attn_repel_weight: float = 0.0
+    chunk_write_topk: Optional[int] = None
+    learnable_router_temp: bool = False
+    router_temp_init: float = 1.0
+    attn_repel_normalized: bool = False
+    key_orth_weight: float = 0.0
+    key_orth_margin: float = 0.25
+    key_attn_entropy_weight: float = 0.0
+    gate_bimodal_weight: float = 0.0
+    key_metric_gain_init_std: float = 0.0
+    key_ridge_floor: float = 0.02
 
 
 @dataclass
@@ -86,6 +96,7 @@ class DataConfig:
     real_text_ratio: float = 0.0
     max_episode_teacher_tokens: int = 2048
     benchmark_version: str = "v2"
+    train_extra_mid_qa: bool = False
     seed: int = 42
 
 
@@ -110,6 +121,7 @@ class TrainConfig:
     intermediate_eval_chunk: Optional[int] = 2
     student_grad_checkpointing: bool = False
     reset_gates_on_warmstart: bool = False
+    override_gate_bias_on_warmstart: bool = False
     confidence_gated_kd: bool = False
     random_intermediate_chunk: bool = False
     max_new_tokens: int = 32

@@ -232,6 +232,14 @@ def main() -> None:
             print(
                 f"[Phase 2] Reset b_gates to weight=0, bias={cfg.writer.gate_init_bias:.2f}"
             )
+        elif cfg.train.override_gate_bias_on_warmstart and hasattr(
+            dcm.writer, "b_gates"
+        ):
+            for gate in dcm.writer.b_gates.values():
+                nn.init.constant_(gate.bias, cfg.writer.gate_init_bias)
+            print(
+                f"[Phase 2] Overrode b_gates bias to {cfg.writer.gate_init_bias:.2f} (kept learned weights)"
+            )
 
     trainable = dcm.trainable_parameters()
     num_trainable = sum(p.numel() for p in trainable)
@@ -296,6 +304,9 @@ def main() -> None:
         "sparsity": 0.0,
         "budget": 0.0,
         "repel": 0.0,
+        "key_orth": 0.0,
+        "key_ent": 0.0,
+        "bimodal": 0.0,
     }
     cap_choices = cfg.writer.capacity_dropout_choices or [cfg.lora.dynamic_rank]
     top_k = cfg.train.kd_top_k or 256
@@ -322,6 +333,7 @@ def main() -> None:
             intermediate_eval_chunk=step_inter,
             distractors_per_chunk=cfg.data.distractor_sentences,
             benchmark_version=cfg.data.benchmark_version,
+            extra_mid_qa=cfg.data.train_extra_mid_qa,
         )
         batch = collator(episodes)
 
@@ -330,6 +342,9 @@ def main() -> None:
         sparsity_vals: list[torch.Tensor] = []
         budget_vals: list[torch.Tensor] = []
         repel_vals: list[torch.Tensor] = []
+        orth_vals: list[torch.Tensor] = []
+        ent_vals: list[torch.Tensor] = []
+        bimodal_vals: list[torch.Tensor] = []
 
         for t in range(n_chunks):
             c_ids = batch["chunk_input_ids"][t].to(device)
@@ -343,6 +358,12 @@ def main() -> None:
                 budget_vals.append(mem.write_budget_loss)
             if mem.attn_repel_loss is not None:
                 repel_vals.append(mem.attn_repel_loss)
+            if mem.key_orth_loss is not None:
+                orth_vals.append(mem.key_orth_loss)
+            if mem.key_attn_entropy_loss is not None:
+                ent_vals.append(mem.key_attn_entropy_loss)
+            if mem.gate_bimodal_loss is not None:
+                bimodal_vals.append(mem.gate_bimodal_loss)
 
             if (t + 1) == step_inter and batch["inter"] is not None:
                 inter = batch["inter"]
@@ -410,6 +431,15 @@ def main() -> None:
         mean_rp = torch.stack(repel_vals).mean() if repel_vals else final_loss.new_zeros(())
         if cfg.writer.attn_repel_weight > 0.0 and repel_vals:
             total_loss = total_loss + float(cfg.writer.attn_repel_weight) * mean_rp
+        mean_ko = torch.stack(orth_vals).mean() if orth_vals else final_loss.new_zeros(())
+        if cfg.writer.key_orth_weight > 0.0 and orth_vals:
+            total_loss = total_loss + float(cfg.writer.key_orth_weight) * mean_ko
+        mean_ke = torch.stack(ent_vals).mean() if ent_vals else final_loss.new_zeros(())
+        if cfg.writer.key_attn_entropy_weight > 0.0 and ent_vals:
+            total_loss = total_loss + float(cfg.writer.key_attn_entropy_weight) * mean_ke
+        mean_bm = torch.stack(bimodal_vals).mean() if bimodal_vals else final_loss.new_zeros(())
+        if cfg.writer.gate_bimodal_weight > 0.0 and bimodal_vals:
+            total_loss = total_loss + float(cfg.writer.gate_bimodal_weight) * mean_bm
 
         (total_loss / cfg.train.grad_accum_steps).backward()
         accum_counter += 1
@@ -419,6 +449,9 @@ def main() -> None:
         running["sparsity"] += float(mean_sp.detach().item()) / cfg.train.grad_accum_steps
         running["budget"] += float(mean_bg.detach().item()) / cfg.train.grad_accum_steps
         running["repel"] += float(mean_rp.detach().item()) / cfg.train.grad_accum_steps
+        running["key_orth"] += float(mean_ko.detach().item()) / cfg.train.grad_accum_steps
+        running["key_ent"] += float(mean_ke.detach().item()) / cfg.train.grad_accum_steps
+        running["bimodal"] += float(mean_bm.detach().item()) / cfg.train.grad_accum_steps
 
         if accum_counter < cfg.train.grad_accum_steps:
             continue
@@ -456,6 +489,9 @@ def main() -> None:
             "sparsity": 0.0,
             "budget": 0.0,
             "repel": 0.0,
+            "key_orth": 0.0,
+            "key_ent": 0.0,
+            "bimodal": 0.0,
         }
 
         if global_step % cfg.train.eval_every == 0 or global_step == cfg.train.max_steps:

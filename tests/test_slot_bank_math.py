@@ -505,6 +505,148 @@ class TestSlotBankMath(unittest.TestCase):
         self.assertAlmostEqual(stats["kd_loss"], 0.0, places=6)
         self.assertAlmostEqual(stats["kd_keep_ratio"], 0.0, places=6)
 
+    def test_v4_topk_capacity_losses_router_temps_and_v3_warmstart(self) -> None:
+        import torch
+
+        from dcm.config import WriterConfig
+        from dcm.dynamic_lora import TargetModuleSpec
+        from dcm.memory_writer import DirectKVMemoryWriter
+
+        torch.manual_seed(61)
+        B, L, T_c, D = 2, 2, 12, 32
+        specs = [
+            TargetModuleSpec(
+                name=f"model.layers.{i}.self_attn.v_proj",
+                layer_idx=i,
+                suffix="self_attn.v_proj",
+                in_features=D,
+                out_features=D,
+            )
+            for i in range(L)
+        ]
+        v3_cfg = WriterConfig(
+            writer_type="direct_kv",
+            writer_dim=32,
+            num_heads=4,
+            bidir_chunk_layers=0,
+            whitened_keys=True,
+            use_input_layernorm=True,
+            recurrence_mode="slot_bank",
+            num_write_queries=32,
+            per_layer_film=True,
+            gate_init_bias=0.0,
+            erase_key_dim=16,
+            erase_key_value_free=True,
+            folded_key_metric_rank=8,
+            decoupled_key_router=True,
+            use_intra_dedup=False,
+        )
+        v4_cfg = WriterConfig(
+            writer_type="direct_kv",
+            writer_dim=32,
+            num_heads=4,
+            bidir_chunk_layers=0,
+            whitened_keys=True,
+            use_input_layernorm=True,
+            recurrence_mode="slot_bank",
+            num_write_queries=32,
+            chunk_write_topk=12,
+            per_layer_film=True,
+            gate_init_bias=1.0,
+            erase_key_dim=16,
+            erase_key_value_free=True,
+            folded_key_metric_rank=8,
+            key_metric_gain_init_std=0.05,
+            decoupled_key_router=True,
+            learnable_router_temp=True,
+            router_temp_init=2.0,
+            attn_repel_weight=0.05,
+            attn_repel_normalized=True,
+            key_orth_weight=0.15,
+            key_orth_margin=0.25,
+            key_attn_entropy_weight=0.015,
+            gate_bimodal_weight=0.02,
+            key_ridge_floor=0.01,
+            use_intra_dedup=False,
+        )
+        w_v3 = DirectKVMemoryWriter(
+            D, L, specs, dynamic_rank=64, dynamic_mode="dynamic_ab", writer_cfg=v3_cfg
+        )
+        w_v4 = DirectKVMemoryWriter(
+            D, L, specs, dynamic_rank=96, dynamic_mode="dynamic_ab", writer_cfg=v4_cfg
+        )
+        # Verify v3 -> v4 warmstart has zero shape mismatches and zero unexpected keys.
+        v3_sd = w_v3.state_dict()
+        v4_sd = w_v4.state_dict()
+        for k, v in v3_sd.items():
+            self.assertIn(k, v4_sd)
+            self.assertEqual(v4_sd[k].shape, v.shape)
+        incompat = w_v4.load_state_dict(v3_sd, strict=False)
+        self.assertEqual(incompat.unexpected_keys, [])
+        self.assertEqual(
+            sorted(incompat.missing_keys), ["key_router_log_temp", "router_log_temp"]
+        )
+
+        # Verify non-zero init gains work on fresh v4 writer.
+        w_fresh = DirectKVMemoryWriter(
+            D, L, specs, dynamic_rank=96, dynamic_mode="dynamic_ab", writer_cfg=v4_cfg
+        )
+        self.assertGreater(
+            float(w_fresh.key_metric_gains["self_attn__v_proj__32x32"].abs().sum().item()),
+            0.0,
+        )
+
+        # Verify chunk_write_topk=12 keeps <= 12 slots after 1 chunk, <= 48 after 4, <= 96 after 8.
+        mask = torch.ones(B, T_c, dtype=torch.long)
+        mem = None
+        for step_idx in range(1, 9):
+            hs = tuple(torch.randn(B, T_c, D) for _ in range(L + 1))
+            mem = w_fresh(hs, mask, prev_memory=mem, capacity_limit=96)
+            r_slots = mem.layers[specs[0].name].K_bank.shape[1]
+            if step_idx == 1:
+                self.assertLessEqual(r_slots, 12)
+            elif step_idx == 4:
+                self.assertLessEqual(r_slots, 48)
+            elif step_idx == 8:
+                self.assertLessEqual(r_slots, 96)
+
+        assert mem is not None
+        for loss_attr in (
+            "attn_repel_loss",
+            "key_orth_loss",
+            "key_attn_entropy_loss",
+            "gate_bimodal_loss",
+        ):
+            t_val = getattr(mem, loss_attr)
+            self.assertIsNotNone(t_val, f"Missing {loss_attr}")
+            self.assertTrue(torch.isfinite(t_val).all().item())
+
+        total = (
+            sum((st.A ** 2).sum() + (st.B ** 2).sum() for st in mem.layers.values())
+            + mem.attn_repel_loss
+            + mem.key_orth_loss
+            + mem.key_attn_entropy_loss
+            + mem.gate_bimodal_loss
+        )
+        total.backward()
+        for attr in ("key_metric_u", "key_metric_v", "key_metric_gains"):
+            params = list(getattr(w_fresh, attr).parameters())
+            self.assertTrue(
+                all(
+                    p.grad is not None
+                    and torch.isfinite(p.grad).all().item()
+                    and p.grad.abs().sum().item() > 0.0
+                    for p in params
+                ),
+                f"Zero/missing grad for {attr}",
+            )
+        for temp_name in ("router_log_temp", "key_router_log_temp"):
+            p = getattr(w_fresh, temp_name)
+            self.assertIsNotNone(p)
+            self.assertIsNotNone(p.grad)
+            self.assertTrue(torch.isfinite(p.grad).all().item())
+            self.assertGreater(float(p.grad.abs().sum().item()), 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()
