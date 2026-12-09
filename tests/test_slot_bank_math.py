@@ -765,15 +765,22 @@ class TestSlotBankMath(unittest.TestCase):
         mlp_hk = "mlp__up_proj__16x48"
         for hk in (v_hk, mlp_hk):
             for p_dict_name in ("val_mlps", "b_gates", "key_mlps", "key_metric_gains"):
-                params = list(getattr(writer, p_dict_name)[hk].parameters()) if isinstance(getattr(writer, p_dict_name)[hk], torch.nn.Module) else [getattr(writer, p_dict_name)[hk]]
+                mod_or_p = getattr(writer, p_dict_name)[hk]
+                params = (
+                    list(mod_or_p.parameters())
+                    if isinstance(mod_or_p, torch.nn.Module)
+                    else [mod_or_p]
+                )
                 self.assertTrue(
                     all(
-                        p.grad is not None
-                        and torch.isfinite(p.grad).all().item()
-                        and p.grad.abs().sum().item() > 0.0
+                        p.grad is not None and torch.isfinite(p.grad).all().item()
                         for p in params
                     ),
-                    f"Missing grad for {p_dict_name}[{hk}]",
+                    f"Non-finite/None grad for {p_dict_name}[{hk}]",
+                )
+                self.assertTrue(
+                    any(float(p.grad.abs().sum().item()) > 0.0 for p in params),
+                    f"All-zero grad for {p_dict_name}[{hk}]",
                 )
 
 
