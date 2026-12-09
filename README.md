@@ -26,22 +26,36 @@ lor/
 │   ├── phase1_v4_bidir_kv.yaml        # Phase 1 v4a: Slot-level bidir mixing + k_proj/v_proj
 │   ├── phase1_v4_hard.yaml            # Phase 1 v4b: Warm-start on key_value/fact_update/multi_hop
 │   ├── phase1_v5_whitened_kv.yaml     # Phase 1 v5a (Primary): Gram-whitened keys + token-level bidir encoder
-│   └── phase1_v5_hard.yaml            # Phase 1 v5b: Warm-start on key_value/fact_update/multi_hop
+│   ├── phase1_v5_hard.yaml            # Phase 1 v5b: Warm-start on key_value/fact_update/multi_hop
+│   ├── phase2_recurrent_v1.yaml       # Phase 2 v1: Recurrent multi-chunk baseline
+│   ├── phase2_recurrent_v2.yaml       # Phase 2 v2: Slot-bank recurrence + state erasure
+│   ├── phase2_recurrent_v3.yaml       # Phase 2 v3: Decoupled key router + folded metric
+│   ├── phase2_recurrent_v4.yaml       # Phase 2 v4: 96-slot top-12 eviction-free bank + key orthogonality
+│   └── phase2_recurrent_v5.yaml       # Phase 2 v5: Dual-target (v_proj + mlp.up_proj) 128-slot bank
 ├── src/dcm/
 │   ├── config.py                      # YAML <-> dataclass configuration
 │   ├── dynamic_lora.py                # Static + Dynamic LoRA layers and Memory State
 │   ├── memory_writer.py               # PerceiverMemoryWriter & DirectKVMemoryWriter
-│   ├── model.py                       # DCMModel (Teacher/Student/Encoder wrapper)
+│   ├── model.py                       # DCMModel (Teacher/Student/Encoder + target pre-hooks)
 │   ├── losses.py                      # Top-k KL distillation + NTP loss
-│   └── data/synthetic.py              # Zero-leakage streaming multi-QA dataset generator
+│   └── data/
+│       ├── synthetic.py               # Zero-leakage streaming single-chunk multi-QA generator
+│       ├── multi_chunk.py             # Multi-chunk episodic recall/update/multi-hop generator
+│       └── world_cities_train.txt     # Disjoint city/entity vocabulary for multi-chunk tasks
 ├── scripts/
 │   ├── phase0_sanity.py               # Phase 0 capacity sanity check script
 │   ├── train_phase1.py                # Phase 1 training script (includes Swapped-Memory control)
-│   └── eval_baselines.py              # Full Context vs Sliding Window vs Swapped vs DCM + X-Ray eval
+│   ├── eval_baselines.py              # Phase 1 evaluation + X-Ray eval
+│   ├── train_phase2.py                # Phase 2 recurrent multi-chunk training script
+│   ├── eval_phase2.py                 # Phase 2 evaluation (Full Context / Sliding Window / Swapped / DCM)
+│   ├── diag_phase2.py                 # 6-probe key geometry, salience, slot age, and error diagnostics
+│   └── demo_interactive.py            # Interactive memory-writing demo
 ├── notebooks/
 │   └── colab_g4_quickstart.ipynb      # Colab G4 (RTX PRO 6000) quickstart notebook
 └── tests/
-    └── test_synthetic_data.py         # Pure-Python unit tests
+    ├── test_synthetic_data.py         # Single-chunk data generator unit tests
+    ├── test_multi_chunk_data.py       # Multi-chunk episode & disjointness unit tests
+    └── test_slot_bank_math.py         # Slot-bank erasure, whitening, and orthogonality unit tests
 ```
 
 ## Running on Colab G4 (RTX PRO 6000)
@@ -70,4 +84,64 @@ lor/
    ```
    True parametric memory transfer is verified when **DCM EM >> Swapped Memory EM** and **DCM LM << Swapped Memory LM**.
 
+6. **Phase 2 — Recurrent Multi-Chunk Training & Diagnostics (`v4` / `v5`):**
+   ```bash
+   python3 scripts/train_phase2.py --config configs/phase2_recurrent_v4.yaml
+   python3 scripts/eval_phase2.py --config configs/phase2_recurrent_v4.yaml --checkpoint runs/phase2_recurrent_v4/best.pt --benchmark-version v3
+   python3 scripts/diag_phase2.py --config configs/phase2_recurrent_v4.yaml --checkpoint runs/phase2_recurrent_v4/best.pt --split test --num-episodes 40 --eval-chunks 4 8 --benchmark-version v3
+   ```
+
 To run any script with `Qwen/Qwen3-1.7B`, pass `--model-name Qwen/Qwen3-1.7B`.
+
+## How DCM Works (Matrices, Direction Vectors & Latent Reasoning)
+
+DCM separates **how memories are written** (offline-trained hypernetwork weights) from **what is remembered in a conversation** (online-generated dynamic low-rank matrices inside `DynamicMemoryState`), while keeping the base LLM (`Qwen/Qwen3-0.6B`) completely frozen:
+
+```
+  Context Chunk t ─► Frozen Base LLM (base_only + pre-hooks) ─► h_in, h_last_ctx
+                                                                      │
+                                                                      ▼
+  Previous Slot Bank (K_old, V_old, u_old, age_old, E_old) ──► DirectKVMemoryWriter
+                                                                 ├─► Decoupled Value/Key Routing
+                                                                 ├─► Value-Free Erase Gate (E_bank)
+                                                                 ├─► Folded Metric + Gram Whitening
+                                                                 ▼
+                                                         Session Matrices (A_t, B_t)
+                                                                 │
+                                                                 ▼
+  Query Forward ─► y = W_base x + (alpha_d / r_d) B_t (A_t x)  ──► Target Modules (v_proj, up_proj)
+```
+
+### 1. Static Hypernetwork vs. Dynamic Session Matrices `(A_t, B_t)`
+- **Static Writer Weights (`DirectKVMemoryWriter`)**: Trained once offline with top-k KL distillation and next-token prediction against a full-context Teacher, then frozen at inference. These weights learn *how* to parse chunks into key-value adapters across target layers (`chunk_bidir_encoder`, `router_*`, `key_router_*`, `key_projs`, `val_projs`, `b_gates`, `erase_key_projs`, `key_metric_*`). (In `phase2_recurrent_v3..v5`, `static_rank` is `0`, so no static adapter sits on top of the frozen base model at inference — only the dynamically written `(A_t, B_t)` matrices carry session state.)
+- **Dynamic Session Matrices `(A_t, B_t)` (`DynamicLayerState`)**: Computed in a single forward pass per chunk `t` with **zero test-time backpropagation**. Each wrapped projection (`DynamicLoRALinear`) stores a rank-`r_cur` bank whose columns in `B_t` hold target **value deltas** and whose rows in `A_t` act as whitened **address/key detectors**. At query time, `h = x A_t^T` measures activation alignment with stored keys, and `B_t h` injects the retrieved values into `self_attn.v_proj` (and `mlp.up_proj` in Phase 2 `v5`).
+
+### 2. Direction Vectors & Interference Suppression
+1. **Decoupled Value-to-Key Routing**: Write queries (`num_write_queries=32`, conditioned on layer/suffix embeddings and Gaussian positional priors) first attend over the chunk (`logits`) with learnable router temperatures (`router_log_temp`) to pool **what** value content (`v_pool_last`) to store. When `decoupled_key_router=true`, that pooled value drives a second attention pass (`q_key_delta`, `k_key`) to locate **which** entity/key token positions (`alpha_key`) should index it.
+2. **Folded Metric (`P_l`)**: Raw key vectors `a_raw` and whitened retrieval rows are transformed by a low-rank folded linear metric `P_l = I + U_l \hat{V}^T` (`folded_key_metric_rank=128`, Frobenius-normalized via `gamma_rms`), aligning hidden-state directions across layers with retrieval directions before L2-normalization into unit direction vectors `k_cand`.
+3. **Gram Whitening (`(diag(u) G + \lambda I)^{-1}`)**: To prevent cross-slot interference when dozens of facts share a 1024-d space, the writer builds the active slot Gram matrix `G = K_next K_next^T` (using slot usage weights `u_next` and per-layer learned ridge `\lambda >= key_ridge_floor`) and solves `(diag(u) G + \lambda I) \tilde{A} = diag(u) K_next` via `_safe_linalg_solve`, then folds `P_l` and `key_log_scales` into `A_next`. When query activations align with key `i`, whitened rows produce near-diagonal slot responses instead of cross-talk across correlated keys.
+4. **Sparsity, Orthogonality & Value-Free Erasure**: Per-chunk `chunk_write_topk=12` selection + `salience_threshold=0.15` gates (`b_gates`), normalized attention repulsion (`attn_repel_weight`), pairwise key-cosine hinge loss (`key_orth_weight`, `key_orth_margin`), and value-free centered erase keys (`E_bank`, `erase_key_dim=64`) suppress redundant writes and softly decay superseded slots (`usage`) upon updates.
+
+### 3. Latent Reasoning (`cross_chunk_multihop` & `cross_chunk_update`)
+DCM does **not** maintain a cross-chunk text scratchpad or external KV cache. Instead, multi-chunk reasoning occurs in the frozen Transformer's latent residual stream across depth:
+- **Multi-Hop Bridging (`cross_chunk_multihop`)**: Early layers' dynamic `(A_t, B_t)` matrices fire on the query entity (stored from chunk `i`), injecting the intermediate bridge attribute into the hidden residual stream; middle and upper layers then match that updated residual state against keys written from chunk `j`, retrieving the final target answer in a single forward pass.
+- **State Updates (`cross_chunk_update`)**: When a later chunk updates an entity, `E_bank` cosine similarity triggers `sigmoid(tau * (sim - theta))` erasure on the stale slot's `usage` while the new fact occupies fresh high-usage slots (retained under `u_pool - eviction_age_penalty * age_pool`).
+
+## Phase 2 Recurrent Results (`Qwen/Qwen3-0.6B`, 40 test episodes / 200 queries per horizon)
+
+| Benchmark / Horizon | Model | Overall EM | `early` | `mid` | `rec` | `upd` | `hop` | `Swapped` | `Stale` | State Mem |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`v3` (`N=4` chunks)** | Phase 2 `v2` | 6.5% | — | — | — | — | — | — | — | — |
+| **`v3` (`N=4` chunks)** | Phase 2 `v3` | 16.0% | — | — | — | — | — | — | — | — |
+| **`v3` (`N=4` chunks)** | **Phase 2 `v4`** | **36.5%** | 45.0% | 32.5% | 50.0% | 45.0% | 10.0% | 0.0% | 2.5% | 10.50 MiB |
+| **`v3` (`N=8` zero-shot)** | Phase 2 `v2` | 7.5% | — | — | — | — | — | — | — | — |
+| **`v3` (`N=8` zero-shot)** | Phase 2 `v3` | 15.0% | — | — | — | — | — | — | — | — |
+| **`v3` (`N=8` zero-shot)** | **Phase 2 `v4`** | **27.0%** | 20.0% | 7.5% | 22.5% | 50.0% | 35.0% | 0.0% | 0.0% | 21.00 MiB |
+| **`v2` (`N=4` chunks)** | Phase 2 `v2` | 11.0% | — | — | — | — | — | — | — | — |
+| **`v2` (`N=4` chunks)** | Phase 2 `v3` | 20.0% | — | — | — | — | — | — | — | — |
+| **`v2` (`N=4` chunks)** | **Phase 2 `v4`** | **40.5%** | 40.0% | 37.5% | 37.5% | 67.5% | 20.0% | 0.0% | 0.0% | — |
+| **`v2` (`N=8` zero-shot)** | Phase 2 `v2` | 14.5% | — | — | — | — | — | — | — | — |
+| **`v2` (`N=8` zero-shot)** | Phase 2 `v3` | 17.0% | — | — | — | — | — | — | — | — |
+| **`v2` (`N=8` zero-shot)** | **Phase 2 `v4`** | **27.0%** | 15.0% | 20.0% | 20.0% | 55.0% | 25.0% | 0.0% | 0.0% | — |
+
+On `v4` `v2` (`N=4` / `N=8`), DCM exceeds Sliding Window (`35.5%` / `23.5%`) and matches Sliding Window on `v3` `N=4` (`36.5%` vs `36.5%`) while beating it on `v3` `N=8` (`27.0%` vs `25.5%`). Phase 2 `v5` (`configs/phase2_recurrent_v5.yaml`) extends this architecture to dual-target injection (`self_attn.v_proj` + `mlp.up_proj` via `encode_chunk_with_target_inputs`) and a 128-slot bank.

@@ -269,3 +269,32 @@ The goal of this approach is not necessarily to eliminate the physical context w
 **The model's intelligence and permanent weights stay fixed. The only thing that changes over a conversation is its temporary working memory.**
 
 The success criterion is achieving a better quality-to-cost trade-off than existing context compaction and memory methods under a fixed session memory budget.
+
+## 12. Implemented Architecture (`DirectKVMemoryWriter`, Direction Geometry & Latent Reasoning)
+
+While Sections 1–11 outline the initial research proposal, the implemented system in `src/dcm/` (through Phase 2 `v4`/`v5`) realizes dynamic weight-space memory through a frozen hypernetwork (`DirectKVMemoryWriter`), an eviction-free recurrent slot bank (`DynamicMemoryState`), Gram-whitened direction matrices `(A_t, B_t)`, and residual-stream latent reasoning.
+
+### 12.1 Two-Tier Parameter Separation: Hypernetwork vs. Session Matrices
+1. **Static Hypernetwork (`DirectKVMemoryWriter`, `src/dcm/memory_writer.py`)**: Meta-learned weights updated **only** during offline training (top-$k$ KL distillation against a full-context frozen Teacher + cross-entropy NTP loss) and **frozen at inference**. It comprises a chunk-level bidirectional Transformer (`chunk_bidir_encoder`), layer/module-type conditioned query generators (`layer_emb`, `suffix_emb`) with Gaussian positional priors (`pos_logit_mu`, `pos_log_sigma`), decoupled value and key attention routers with learnable temperatures (`router_log_temp`, `key_router_log_temp`), value projections (`val_projs`), key projections (`key_projs`, `key_ctx_projs`), low-rank folded metric factors (`key_metric_u`, `key_metric_v`, `key_metric_gains`), salience gates (`b_gates`), and value-free erase heads (`erase_key_projs`). In Phase 2 `v3`–`v5`, `static_rank` is `0`, isolating all session knowledge inside `(A_t, B_t)`.
+2. **Per-Session Dynamic Matrices `(A_t, B_t)` (`DynamicLayerState`, `src/dcm/dynamic_lora.py`)**: Synthesized forward-only per chunk `t` without test-time gradients. Each wrapped `DynamicLoRALinear` projection executes:
+   $$y = W_{\text{base}} x + \frac{\alpha_d}{r_{\text{cur}}} B_t (A_t x)$$
+   where rows of $A_t \in \mathbb{R}^{r_{\text{cur}} \times d_{\text{in}}}$ act as whitened **direction/address detectors** and columns of $B_t \in \mathbb{R}^{d_{\text{out}} \times r_{\text{cur}}}$ hold synthesized **value deltas**.
+
+### 12.2 Chunk Feature Extraction & Dual-Target Pre-Hooks
+For each chunk `t`, the frozen base LLM (`Qwen/Qwen3-0.6B`) runs under `base_only()` to produce layer-normalized inputs `h_in` and final-layer contextualized representations `h_last_ctx` (via `chunk_bidir_encoder`). When `mlp.up_proj` is included in `target_modules` (Phase 2 `v5`, `configs/phase2_recurrent_v5.yaml`), `encode_chunk_with_target_inputs` (`src/dcm/model.py`) attaches forward pre-hooks to wrapped `mlp.*` projections so the writer receives the exact `post_attention_layernorm` input distribution without extra LLM forward passes.
+
+### 12.3 Decoupled Routing, Direction Vectors & Interference Suppression
+1. **Decoupled Value-to-Key Routing**: Write queries (`num_write_queries = 32`) first attend over the chunk (`alpha`) to pool semantic **value** vectors (`v_pool_last`). With `decoupled_key_router = true`, `v_pool_last` conditions a secondary query (`q_key_delta`) over `k_key` to produce key attention weights `alpha_key`, decoupling *what* content is retained from *which* entity tokens trigger retrieval.
+2. **Folded Key Metric ($P_l$)**: Candidate key features $a_{\text{raw}}$ pass through a per-group low-rank folded metric (`folded_key_metric_rank = 128`):
+   $$P_l = I + U_l \hat{V}^\top, \qquad a_{\text{proj}} = P_l \, a_{\text{raw}}$$
+   normalized by its Frobenius RMS scale ($\gamma_{\text{rms}}$) and L2-normalized to unit candidate keys $k_{\text{cand}} \in \mathbb{R}^{Q \times d_{\text{in}}}$.
+3. **Weighted Gram Whitening**: Active candidate slots (up to `chunk_write_topk = 12` per chunk filtered by `salience_threshold = 0.15`) append into the recurrent slot bank ($r_{\text{eff}} = 96$ in `v4`, $128$ in `v5`). Over the active bank $K_{\text{next}}$ and slot usage weights $u_{\text{next}}$, the writer builds the Gram matrix $G = K_{\text{next}} K_{\text{next}}^\top$ and solves the ridge-regularized linear system via `_safe_linalg_solve`:
+   $$\bigl(\operatorname{diag}(u_{\text{next}}) G + \lambda_l I\bigr)\tilde{A} = \operatorname{diag}(u_{\text{next}}) K_{\text{next}}$$
+   with learned per-layer ridge $\lambda_l \ge \text{key\_ridge\_floor}$ (`0.01`). Folding $P_l$ back into $\tilde{A}$ and applying `gamma_rms` and learned `key_log_scales` yields $A_{\text{next}}$. Because rows of $A_{\text{next}}$ approximate the dual biorthogonal basis of $K_{\text{next}}$, non-matching active slots suffer far lower cross-talk during inference.
+4. **Geometric & Sparsity Regularization**: Training includes normalized query attention repulsion (`attn_repel_weight`, `attn_repel_normalized`), weighted pairwise key orthogonality hinge loss on $|G_{ij}| - m$ (`key_orth_weight`, `key_orth_margin`), key-attention entropy regularization (`key_attn_entropy_weight`), and bimodal gate regularization (`gate_bimodal_weight`).
+5. **Value-Free State Erasure (`E_bank`) & Eviction**: Centered key features (`erase_key_value_free = true`, `erase_key_dim = 64`) yield normalized erase keys $e_{\text{cand}}$. Incoming writes compute $s = \sigma(\tau (\langle e_{\text{old}}, e_{\text{cand}} \rangle - \theta))$ against stored `E_old`, decaying stale slot `usage` (`u_prime`) before bank concatenation. When total candidate slots exceed $r_{\text{eff}}$, retention prioritizes $u_{\text{pool}} - \text{eviction\_age\_penalty} \cdot \text{age}_{\text{pool}}$.
+
+### 12.4 Latent Multi-Hop & State-Update Reasoning
+DCM carries **zero text tokens or KV caches** between chunks. Multi-chunk reasoning executes strictly inside the frozen Transformer's residual stream across layers:
+- **Multi-Hop Bridging (`cross_chunk_multihop`)**: Early-layer dynamic adapters match the query cue against chunk-$i$ slot keys and write the intermediate entity/attribute into the residual stream; deeper layers' `(A_t, B_t)` matrices then match that modified hidden state against chunk-$j$ keys to output the downstream answer in a single forward pass.
+- **Temporal State Tracking (`cross_chunk_update`)**: Superseding chunks softly erase older `E_bank`-matched slot usages while allocating fresh high-usage slots, keeping retrieval focused on current entity states across `N=4..8+` chunks.
