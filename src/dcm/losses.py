@@ -91,6 +91,8 @@ def compute_distillation_loss_from_topk(
     tail_token_weight: float = 1.0,
     eos_token_weight: float = 1.0,
     eos_token_id: Optional[int] = None,
+    kd_gold_prob_threshold: Optional[float] = None,
+    early_span_weighting: bool = False,
 ) -> tuple[torch.Tensor, dict[str, float]]:
     """Compute top-k KL distillation + NTP loss from pre-extracted Teacher top-k tensors."""
     s_shift_logits = student_logits[:, :-1, :]
@@ -103,17 +105,24 @@ def compute_distillation_loss_from_topk(
     if s_valid.shape[0] == 0:
         raise ValueError("Student batch contains zero valid target tokens.")
 
-    use_tok_weights = float(tail_token_weight) != 1.0 or float(eos_token_weight) != 1.0
-    if use_tok_weights:
+    is_eos = (
+        target_ids == int(eos_token_id)
+        if eos_token_id is not None
+        else torch.zeros_like(target_ids, dtype=torch.bool)
+    )
+    if early_span_weighting:
+        ans_pos = (torch.cumsum(s_mask.long(), dim=1) - 1)[s_mask]
+        tok_w = torch.ones_like(target_ids, dtype=torch.float32)
+        tok_w = torch.where((ans_pos == 0) & (~is_eos), 1.2, tok_w)
+        tok_w = torch.where((ans_pos >= 1) & (ans_pos <= 4) & (~is_eos), 1.5, tok_w)
+        tok_w = tok_w / tok_w.mean().clamp_min(1e-6)
+        lm_per_tok = F.cross_entropy(s_valid.float(), target_ids, reduction="none")
+        lm_loss = (lm_per_tok * tok_w).mean()
+    elif float(tail_token_weight) != 1.0 or float(eos_token_weight) != 1.0:
         prev_valid = torch.cat(
             [torch.zeros_like(s_mask[:, :1]), s_mask[:, :-1]], dim=1
         )
         is_cont = prev_valid[s_mask]
-        is_eos = (
-            target_ids == int(eos_token_id)
-            if eos_token_id is not None
-            else torch.zeros_like(target_ids, dtype=torch.bool)
-        )
         tok_w = torch.ones_like(target_ids, dtype=torch.float32)
         tok_w = torch.where(is_cont & (~is_eos), float(tail_token_weight), tok_w)
         tok_w = torch.where(is_eos, float(eos_token_weight), tok_w)
@@ -143,10 +152,17 @@ def compute_distillation_loss_from_topk(
         t_top = teacher_top_vals.detach().float()
         s_top = torch.gather(s_valid.float(), dim=-1, index=teacher_top_idx)
         if confidence_gated_kd:
-            kd_mask = (teacher_top_idx[:, 0] == target_ids).to(dtype=t_top.dtype)
+            t_probs = F.softmax(t_top / temp, dim=-1)
+            if kd_gold_prob_threshold is not None and float(kd_gold_prob_threshold) > 0.0:
+                p_gold = (
+                    t_probs * (teacher_top_idx == target_ids.unsqueeze(-1)).to(t_probs.dtype)
+                ).sum(dim=-1)
+                kd_mask = (p_gold / float(kd_gold_prob_threshold)).clamp(0.0, 1.0)
+            else:
+                kd_mask = (teacher_top_idx[:, 0] == target_ids).to(dtype=t_top.dtype)
             kl_per_tok = F.kl_div(
                 F.log_softmax(s_top / temp, dim=-1),
-                F.softmax(t_top / temp, dim=-1),
+                t_probs,
                 reduction="none",
             ).sum(dim=-1)
             kl_weight = kd_mask * tok_w if tok_w is not None else kd_mask

@@ -6,7 +6,7 @@ and structural invariants can be unit tested locally without a GPU environment.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 import random
 import re
@@ -112,10 +112,14 @@ class EpisodeQA:
 
     question: str
     answer: str
-    task_type: str  # "early_recall" | "mid_recall" | "recent_recall" | "cross_chunk_update" | "cross_chunk_multihop" | "real_cloze" | "real_continuation"
+    task_type: str  # "early_recall" | "mid_recall" | "recent_recall" | "cross_chunk_update" | "cross_chunk_multihop" | "real_cloze" | "real_continuation" | ...
     source_chunk: int
     eval_chunk: int  # 1-based chunk step at which the query is asked (2..N)
     old_answer: Optional[str] = None
+    system_prompt: Optional[str] = None
+    use_qa_header: bool = True
+    alt_answers: tuple[str, ...] = ()
+    gold_span: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -733,6 +737,23 @@ def sample_multi_chunk_batch(
     return episodes
 
 
+def apply_raw_query_header(
+    ep: MultiChunkEpisode, raw_query_ratio: float, rng: random.Random
+) -> MultiChunkEpisode:
+    """Randomly toggle use_qa_header=False on EpisodeQAs according to raw_query_ratio."""
+    if raw_query_ratio <= 0.0:
+        return ep
+    inter = [
+        replace(qa, use_qa_header=(rng.random() >= raw_query_ratio))
+        for qa in ep.intermediate_qas
+    ]
+    final = [
+        replace(qa, use_qa_header=(rng.random() >= raw_query_ratio))
+        for qa in ep.final_qas
+    ]
+    return replace(ep, intermediate_qas=inter, final_qas=final)
+
+
 class DCMMultiChunkCollator:
     """Collates batches of N-chunk MultiChunkEpisode items for Phase 2 training & eval."""
 
@@ -787,6 +808,8 @@ class DCMMultiChunkCollator:
         s_prompts: list[list[int]] = []
         golds: list[str] = []
         old_answers: list[Optional[str]] = []
+        alt_answers_list: list[tuple[str, ...]] = []
+        gold_spans_list: list[Optional[str]] = []
         task_types: list[str] = []
         source_chunks: list[int] = []
 
@@ -795,9 +818,21 @@ class DCMMultiChunkCollator:
             if self.eos_id is not None:
                 ans_ids = ans_ids + [self.eos_id]
 
-            t_user = f"Context:\n{full_ctx}\n\nQuestion:\n{qa.question}"
+            if qa.use_qa_header:
+                t_user = f"Context:\n{full_ctx}\n\nQuestion:\n{qa.question}"
+                s_user = f"Question:\n{qa.question}"
+            else:
+                if full_ctx.lstrip().startswith("User:"):
+                    t_user = f"Conversation:\n{full_ctx}\n\nUser: {qa.question}"
+                else:
+                    t_user = f"Context:\n{full_ctx}\n\n{qa.question}"
+                s_user = qa.question
+
             t_prompt_str = format_chat_prompt(
-                self.tokenizer, t_user, enable_thinking=self.enable_thinking
+                self.tokenizer,
+                t_user,
+                enable_thinking=self.enable_thinking,
+                system_prompt=qa.system_prompt,
             )
             t_p_ids = self.tokenizer.encode(t_prompt_str, add_special_tokens=False)
             max_tp = max(1, self.max_teacher_tokens - len(ans_ids))
@@ -807,9 +842,11 @@ class DCMMultiChunkCollator:
             t_lbls.append([-100] * len(t_p_ids) + ans_ids)
             t_prompts.append(t_p_ids)
 
-            s_user = f"Question:\n{qa.question}"
             s_prompt_str = format_chat_prompt(
-                self.tokenizer, s_user, enable_thinking=self.enable_thinking
+                self.tokenizer,
+                s_user,
+                enable_thinking=self.enable_thinking,
+                system_prompt=qa.system_prompt,
             )
             s_p_ids = self.tokenizer.encode(s_prompt_str, add_special_tokens=False)
             max_sp = max(1, self.max_query_tokens - len(ans_ids))
@@ -821,6 +858,8 @@ class DCMMultiChunkCollator:
 
             golds.append(qa.answer)
             old_answers.append(qa.old_answer)
+            alt_answers_list.append(qa.alt_answers if qa.alt_answers else (qa.answer,))
+            gold_spans_list.append(qa.gold_span if qa.gold_span is not None else qa.answer)
             task_types.append(qa.task_type)
             source_chunks.append(qa.source_chunk)
 
@@ -834,9 +873,17 @@ class DCMMultiChunkCollator:
         # Sliding-window (last chunk only) generation prompts for eval baselines.
         sw_prompts: list[list[int]] = []
         for _, last_ctx, qa in items:
-            sw_user = f"Context:\n{last_ctx}\n\nQuestion:\n{qa.question}"
+            if qa.use_qa_header:
+                sw_user = f"Context:\n{last_ctx}\n\nQuestion:\n{qa.question}"
+            elif last_ctx.lstrip().startswith("User:"):
+                sw_user = f"Conversation:\n{last_ctx}\n\nUser: {qa.question}"
+            else:
+                sw_user = f"Context:\n{last_ctx}\n\n{qa.question}"
             sw_str = format_chat_prompt(
-                self.tokenizer, sw_user, enable_thinking=self.enable_thinking
+                self.tokenizer,
+                sw_user,
+                enable_thinking=self.enable_thinking,
+                system_prompt=qa.system_prompt,
             )
             sw_p_ids = self.tokenizer.encode(sw_str, add_special_tokens=False)
             if len(sw_p_ids) > self.max_chunk_tokens + self.max_query_tokens:
@@ -859,6 +906,8 @@ class DCMMultiChunkCollator:
             "sliding_gen_attention_mask": sw_gen_mask,
             "answer_texts": golds,
             "old_answers": old_answers,
+            "alt_answers": alt_answers_list,
+            "gold_spans": gold_spans_list,
             "task_types": task_types,
             "source_chunks": source_chunks,
         }

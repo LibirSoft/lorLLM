@@ -105,6 +105,15 @@ class DataConfig:
     train_extra_mid_qa: bool = False
     train_extra_hop_qa: bool = False
     train_city_attr_prob: Optional[float] = None
+    squad_ratio: float = 0.0
+    hotpot_ratio: float = 0.0
+    dialogue_ratio: float = 0.0
+    synthetic_ratio: float = 1.0
+    raw_query_ratio: float = 0.0
+    max_chunk_words: int = 160
+    val_squad_samples: int = 24
+    val_hotpot_samples: int = 24
+    val_dialogue_samples: int = 24
     seed: int = 42
 
 
@@ -139,6 +148,8 @@ class TrainConfig:
     tail_token_weight: float = 1.0
     eos_token_weight: float = 1.0
     val_n8_samples: int = 0
+    kd_gold_prob_threshold: Optional[float] = None
+    early_span_weighting: bool = False
 
 
 @dataclass

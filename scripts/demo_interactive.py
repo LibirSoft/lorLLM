@@ -89,9 +89,10 @@ def _ask(
     max_new_tokens: int,
     device: torch.device,
     compare: bool = True,
+    raw_prompt: bool = False,
 ) -> dict[str, str]:
     """Query DCM with zero context tokens, and optionally compare Teacher and Empty."""
-    student_user = f"Question:\n{question}"
+    student_user = question if raw_prompt else f"Question:\n{question}"
     dcm_ans = _generate_answer(
         dcm=dcm,
         tokenizer=tokenizer,
@@ -237,6 +238,7 @@ def _run_repl(
     max_new_tokens: int,
     device: torch.device,
     compare: bool,
+    raw_prompt: bool = False,
 ) -> None:
     """Interactive REPL: enter context, compress into DCM, drop context, query live."""
     print("\n=== DCM Interactive Demo ===")
@@ -297,6 +299,7 @@ def _run_repl(
                 max_new_tokens=max_new_tokens,
                 device=device,
                 compare=compare,
+                raw_prompt=raw_prompt,
             )
             print(f"  DCM (Context Discarded): {res['dcm']}")
             if compare:
@@ -312,6 +315,7 @@ def main() -> None:
     parser.add_argument("--checkpoint", type=str, required=True)
     parser.add_argument("--showcase", action="store_true")
     parser.add_argument("--compare", action="store_true")
+    parser.add_argument("--raw-prompt", action="store_true")
     parser.add_argument("--max-new-tokens", type=int, default=32)
     parser.add_argument("--device", type=str, default=None)
     args = parser.parse_args()
@@ -342,6 +346,7 @@ def main() -> None:
             max_new_tokens=args.max_new_tokens,
             device=device,
             compare=args.compare,
+            raw_prompt=args.raw_prompt,
         )
 
 

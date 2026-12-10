@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import random
 import re
-from typing import Any, Iterator, Sequence
+from typing import Any, Iterator, Optional, Sequence
 
 try:
     import torch
@@ -697,10 +697,16 @@ def generate_synthetic_passage_and_qas(
 
 
 def format_chat_prompt(
-    tokenizer: Any, user_text: str, enable_thinking: bool = False
+    tokenizer: Any,
+    user_text: str,
+    enable_thinking: bool = False,
+    system_prompt: Optional[str] = None,
 ) -> str:
     """Format a user prompt using Qwen3 chat template with thinking disabled by default."""
-    messages = [{"role": "user", "content": user_text}]
+    messages: list[dict[str, str]] = []
+    if system_prompt:
+        messages.append({"role": "system", "content": system_prompt})
+    messages.append({"role": "user", "content": user_text})
     if hasattr(tokenizer, "apply_chat_template") and getattr(
         tokenizer, "chat_template", None
     ):
@@ -717,6 +723,8 @@ def format_chat_prompt(
                 tokenize=False,
                 add_generation_prompt=True,
             )
+    if system_prompt:
+        return f"System: {system_prompt}\nUser: {user_text}\nAssistant:"
     return f"User: {user_text}\nAssistant:"
 
 
