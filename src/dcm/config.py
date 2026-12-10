@@ -80,6 +80,9 @@ class WriterConfig:
     erase_use_projected_keys: bool = False
     erase_collateral_weight: float = 0.0
     val_span_conv_kernel: int = 0
+    gate_leaky_slope: float = 0.0
+    min_write_target: Optional[float] = None
+    min_write_weight: float = 0.0
 
 
 @dataclass
@@ -114,6 +117,9 @@ class DataConfig:
     val_squad_samples: int = 24
     val_hotpot_samples: int = 24
     val_dialogue_samples: int = 24
+    squad_max_qas_per_para: int = 2
+    hotpot_items_per_episode: int = 1
+    val_squad_n1_samples: int = 0
     seed: int = 42
 
 
@@ -150,6 +156,7 @@ class TrainConfig:
     val_n8_samples: int = 0
     kd_gold_prob_threshold: Optional[float] = None
     early_span_weighting: bool = False
+    stage1_steps: int = 0
 
 
 @dataclass

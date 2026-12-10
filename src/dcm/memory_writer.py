@@ -362,6 +362,9 @@ class DirectKVMemoryWriter(nn.Module):
         self.erase_use_projected_keys = bool(writer_cfg.erase_use_projected_keys)
         self.erase_collateral_weight = float(writer_cfg.erase_collateral_weight)
         self.val_span_conv_kernel = int(writer_cfg.val_span_conv_kernel)
+        self.gate_leaky_slope = max(0.0, float(writer_cfg.gate_leaky_slope))
+        self.min_write_target = writer_cfg.min_write_target
+        self.min_write_weight = float(writer_cfg.min_write_weight)
 
         unique_suffixes = sorted({spec.suffix for spec in self.target_specs})
         self.suffix_to_id = {sfx: idx for idx, sfx in enumerate(unique_suffixes)}
@@ -900,6 +903,7 @@ class DirectKVMemoryWriter(nn.Module):
         bimodal_terms: list[torch.Tensor] = []
         distractor_terms: list[torch.Tensor] = []
         collateral_terms: list[torch.Tensor] = []
+        min_write_terms: list[torch.Tensor] = []
 
         for head_key, in_feat, out_feat, indices in self._group_specs:
             idx_tensor = torch.tensor(indices, device=device, dtype=torch.long)
@@ -975,9 +979,16 @@ class DirectKVMemoryWriter(nn.Module):
 
                 w_raw = torch.sigmoid(self.b_gates[head_key](grp_cat)).squeeze(-1)  # (B, G, Q)
                 sparsity_terms.append(w_raw.mean())
-                w_hat = F.relu(w_raw - self.salience_threshold) / max(
+                w_hat_hard = F.relu(w_raw - self.salience_threshold) / max(
                     1e-4, 1.0 - self.salience_threshold
                 )
+                if self.training and self.gate_leaky_slope > 0.0:
+                    below = (w_raw <= self.salience_threshold).to(w_raw.dtype)
+                    w_hat = w_hat_hard + (self.gate_leaky_slope * below) * (
+                        w_raw - w_raw.detach()
+                    )
+                else:
+                    w_hat = w_hat_hard
 
                 # Order candidates left-to-right by position prior for causal intra-chunk dedup.
                 pos_order = torch.argsort(self.pos_logit_mu.detach())
@@ -1072,6 +1083,20 @@ class DirectKVMemoryWriter(nn.Module):
                         2,
                         top_c.unsqueeze(-1).expand(-1, -1, -1, seq_len),
                     )
+                if self.min_write_target is not None and self.min_write_weight > 0.0:
+                    if is_pure_distractor is not None:
+                        factual_mask = ~is_pure_distractor.to(device=device, dtype=torch.bool)
+                    else:
+                        factual_mask = torch.ones(
+                            w_cand.shape[0], device=device, dtype=torch.bool
+                        )
+                    if factual_mask.any():
+                        chunk_writes = w_cand[factual_mask].sum(dim=-1)
+                        min_write_terms.append(
+                            F.relu(float(self.min_write_target) - chunk_writes)
+                            .square()
+                            .mean()
+                        )
 
                 if self.write_budget_target is not None and not self.write_budget_pre_topk:
                     chunk_writes = w_cand.sum(dim=-1)  # (B, G)
@@ -1181,10 +1206,15 @@ class DirectKVMemoryWriter(nn.Module):
                     )
                     e_bank = cross_match.max(dim=-1).values  # (B, G, R)
                     if self.erase_collateral_weight > 0.0:
+                        e_bank_collat = (
+                            w_cand.detach().unsqueeze(-2)
+                            * self._deadzone_erase_gate(sim_cross, theta, tau)
+                        ).max(dim=-1).values
+                        u_old_det = u_old.detach()
                         collateral_terms.append(
                             (
-                                (u_old * e_bank).sum(dim=-1)
-                                / u_old.sum(dim=-1).clamp_min(1e-4)
+                                (u_old_det * e_bank_collat).sum(dim=-1)
+                                / u_old_det.sum(dim=-1).clamp_min(1e-4)
                             ).mean()
                         )
                     u_prime = (1.0 - e_bank) * u_old
@@ -1374,6 +1404,9 @@ class DirectKVMemoryWriter(nn.Module):
             else None,
             erase_collateral_loss=torch.stack(collateral_terms).mean()
             if collateral_terms
+            else None,
+            min_write_loss=torch.stack(min_write_terms).mean()
+            if min_write_terms
             else None,
         )
 

@@ -7,7 +7,9 @@ import unittest
 
 from dcm.data.multi_chunk import CITY_POOLS, PROJECT_POOLS, apply_raw_query_header, generate_multi_chunk_episode
 from dcm.data.natural_episodes import (
+    SPLIT_TECH_POOLS,
     answer_contains_gold,
+    compute_dialogue_fact_score,
     compute_em,
     compute_token_f1,
     generate_natural_dialogue_episode,
@@ -99,14 +101,20 @@ class TestNaturalEpisodesAndMetrics(unittest.TestCase):
                 self.assertEqual(lasts & set(SPLIT_POOLS[osplit]["last_names"]), set())
                 self.assertEqual(cities & set(CITY_POOLS[osplit]), set())
                 self.assertEqual(projs & set(PROJECT_POOLS[osplit]), set())
+                for cat, vals in SPLIT_TECH_POOLS[split].items():
+                    self.assertEqual(set(vals) & set(SPLIT_TECH_POOLS[osplit][cat]), set())
 
-        eps = generate_natural_dialogue_episodes(split="test", num_episodes=20, num_chunks=6, seed=123)
-        self.assertEqual(len(eps), 20)
+        eps = generate_natural_dialogue_episodes(split="test", num_episodes=40, num_chunks=6, seed=123)
+        self.assertEqual(len(eps), 40)
+        saw_first_person = False
+        saw_no_proper_noun = False
         for ep in eps:
             self.assertEqual(ep.source, "dialogue")
             self.assertEqual(len(ep.chunks), 6)
             self.assertEqual(len(ep.final_qas), 4)
             self.assertGreaterEqual(len(ep.pure_distractor_chunks), 1)
+            if "User: Hi! I am " in ep.chunks[0] or "my name is " in ep.chunks[0]:
+                saw_first_person = True
             tasks = {qa.task_type for qa in ep.final_qas}
             self.assertEqual(
                 tasks, {"dialogue_early", "dialogue_mid", "dialogue_recent", "dialogue_update"}
@@ -114,9 +122,27 @@ class TestNaturalEpisodesAndMetrics(unittest.TestCase):
             for qa in ep.final_qas:
                 self.assertFalse(qa.use_qa_header)
                 self.assertIsNotNone(qa.gold_span)
+                if "What is my name?" in qa.question or "the " in qa.question.lower():
+                    saw_no_proper_noun = True
                 if qa.task_type == "dialogue_update":
                     self.assertIsNotNone(qa.old_answer)
                     self.assertNotEqual(qa.old_answer, qa.gold_span)
+        self.assertTrue(saw_first_person)
+        self.assertTrue(saw_no_proper_noun)
+        # Verify N=2 support for Stage 3a curriculum
+        ep_n2 = generate_natural_dialogue_episode(split="train", num_chunks=2, seed=99)
+        self.assertEqual(len(ep_n2.chunks), 2)
+        self.assertEqual(len(ep_n2.final_qas), 4)
+
+    def test_dialogue_fact_score_anti_echo_and_stale_penalty(self) -> None:
+        # Echoing question boilerplate with WRONG answer scores low (only F1 vs gold_span)
+        self.assertLess(compute_dialogue_fact_score("Clara Novak is building Quartz in Go.", "Rust"), 0.2)
+        # Concise gold hit scores 1.0
+        self.assertEqual(compute_dialogue_fact_score("She currently uses Rust.", "Rust"), 1.0)
+        # Stale old value without new value scores 0.0
+        self.assertEqual(compute_dialogue_fact_score("They still live in Ankara.", "Izmir", old_answer="Ankara"), 0.0)
+        # Both present containing new gold scores > 0 (not flagged as pure stale)
+        self.assertEqual(compute_dialogue_fact_score("Moved from Ankara to Izmir.", "Izmir", old_answer="Ankara"), 1.0)
 
     def test_apply_raw_query_header_preserves_counts(self) -> None:
         ep = generate_multi_chunk_episode(split="train", num_chunks=4, seed=77, benchmark_version="v3")

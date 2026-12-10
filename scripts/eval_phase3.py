@@ -15,6 +15,7 @@ from dcm.data.natural_episodes import (
     HotpotQAMultiChunkSource,
     SquadMultiChunkSource,
     answer_contains_gold,
+    compute_dialogue_fact_score,
     compute_em,
     compute_token_f1,
     generate_natural_dialogue_episodes,
@@ -52,6 +53,7 @@ def evaluate_suite_horizon(
     f1_sums = defaultdict(float)
     em_sums = defaultdict(float)
     contains_sums = defaultdict(float)
+    fact_sums = defaultdict(float)
     legacy_em_sums = defaultdict(float)
     q_counts = defaultdict(int)
 
@@ -59,6 +61,7 @@ def evaluate_suite_horizon(
     ep_f1_sums = defaultdict(float)
 
     stale_leaks = 0
+    update_gold_hits = 0
     stale_total = 0
     write_time_s = 0.0
     total_chunks_written = 0
@@ -146,6 +149,7 @@ def evaluate_suite_horizon(
                 q_counts[mode_name] += 1
                 f1_sums[mode_name] += max_metric_over_golds(compute_token_f1, txt, alts)
                 em_sums[mode_name] += max_metric_over_golds(compute_em, txt, alts)
+                fact_sums[mode_name] += compute_dialogue_fact_score(txt, gold_span, old_ans)
                 if answer_contains_gold(txt, gold_span):
                     contains_sums[mode_name] += 1.0
                 if normalize_answer(txt) == normalize_answer(gold):
@@ -160,9 +164,10 @@ def evaluate_suite_horizon(
 
             if old_ans:
                 stale_total += 1
-                if answer_contains_gold(txts["dcm"], old_ans) and not answer_contains_gold(
-                    txts["dcm"], gold_span
-                ):
+                has_gold = answer_contains_gold(txts["dcm"], gold_span)
+                if has_gold:
+                    update_gold_hits += 1
+                if answer_contains_gold(txts["dcm"], old_ans) and not has_gold:
                     stale_leaks += 1
 
             if len(previews) < 6:
@@ -220,11 +225,19 @@ def evaluate_suite_horizon(
             f"| {labels[mode_name]} | {f1_s:.1f}% | {em_s:.1f}% | {cg_s:.1f}% | {ep_s} | {mem_s} | {w_s} | {g_s} |"
         )
 
-    print(f"\n**Episodic Recovery (DCM over Empty vs Teacher):** {recovery * 100:.1f}%")
+    print(
+        f"\n**Fact Score (Gold-Span Strict):** "
+        f"DCM={(fact_sums['dcm']/total_n)*100:.1f}% | "
+        f"Empty={(fact_sums['empty']/total_n)*100:.1f}% | "
+        f"Swapped={(fact_sums['swapped']/max(1, q_counts['swapped']))*100:.1f}% | "
+        f"Teacher={(fact_sums['teacher']/total_n)*100:.1f}%"
+    )
+    print(f"**Episodic Recovery (DCM over Empty vs Teacher):** {recovery * 100:.1f}%")
     if stale_total > 0:
         print(
-            f"**Update Stale-Value Leak Rate:** {stale_leaks}/{stale_total} "
-            f"({(stale_leaks / stale_total) * 100:.1f}%)"
+            f"**Update Accuracy (Contains-Gold / Stale-Leak):** "
+            f"{update_gold_hits}/{stale_total} ({(update_gold_hits / stale_total) * 100:.1f}%) | "
+            f"Stale Leak: {stale_leaks}/{stale_total} ({(stale_leaks / stale_total) * 100:.1f}%)"
         )
     print("\n**Sample Predictions (first 6):**")
     for idx, row in enumerate(previews, start=1):

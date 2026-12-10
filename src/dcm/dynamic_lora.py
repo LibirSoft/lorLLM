@@ -55,6 +55,7 @@ class DynamicMemoryState:
         gate_bimodal_loss: Optional[torch.Tensor] = None,
         distractor_gate_loss: Optional[torch.Tensor] = None,
         erase_collateral_loss: Optional[torch.Tensor] = None,
+        min_write_loss: Optional[torch.Tensor] = None,
     ) -> None:
         self.layers: dict[str, DynamicLayerState] = layers or {}
         self.write_sparsity: Optional[torch.Tensor] = write_sparsity
@@ -65,6 +66,7 @@ class DynamicMemoryState:
         self.gate_bimodal_loss: Optional[torch.Tensor] = gate_bimodal_loss
         self.distractor_gate_loss: Optional[torch.Tensor] = distractor_gate_loss
         self.erase_collateral_loss: Optional[torch.Tensor] = erase_collateral_loss
+        self.min_write_loss: Optional[torch.Tensor] = min_write_loss
 
     @property
     def num_layers(self) -> int:
@@ -118,6 +120,9 @@ class DynamicMemoryState:
             erase_collateral_loss=self.erase_collateral_loss.detach()
             if self.erase_collateral_loss is not None
             else None,
+            min_write_loss=self.min_write_loss.detach()
+            if self.min_write_loss is not None
+            else None,
         )
 
     def to(
@@ -170,6 +175,9 @@ class DynamicMemoryState:
             else None,
             erase_collateral_loss=self.erase_collateral_loss.to(device=device)
             if self.erase_collateral_loss is not None
+            else None,
+            min_write_loss=self.min_write_loss.to(device=device)
+            if self.min_write_loss is not None
             else None,
         )
 

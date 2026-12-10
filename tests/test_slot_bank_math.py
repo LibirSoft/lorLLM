@@ -891,6 +891,74 @@ class TestSlotBankMath(unittest.TestCase):
         self.assertGreater(g_norm_tok2, 0.0)
         self.assertGreater(g_norm_eos, 0.0)
 
+    def test_phase3_v2_leaky_gate_min_write_and_detached_collateral_grad(self) -> None:
+        import torch
+
+        from dcm.config import WriterConfig
+        from dcm.dynamic_lora import TargetModuleSpec
+        from dcm.memory_writer import DirectKVMemoryWriter
+
+        torch.manual_seed(77)
+        B, L, T_c, D = 2, 2, 8, 32
+        specs = [
+            TargetModuleSpec(
+                name=f"model.layers.{i}.self_attn.v_proj",
+                layer_idx=i,
+                suffix="self_attn.v_proj",
+                in_features=D,
+                out_features=D,
+            )
+            for i in range(L)
+        ]
+        # Force all gates deeply below salience_threshold via gate_init_bias=-4.0 (w_raw ~ 0.018 < 0.05).
+        cfg = WriterConfig(
+            writer_type="direct_kv",
+            writer_dim=32,
+            num_heads=4,
+            bidir_chunk_layers=0,
+            whitened_keys=True,
+            use_input_layernorm=True,
+            recurrence_mode="slot_bank",
+            num_write_queries=8,
+            chunk_write_topk=6,
+            per_layer_film=True,
+            gate_init_bias=-4.0,
+            salience_threshold=0.05,
+            gate_leaky_slope=0.05,
+            min_write_target=4.0,
+            min_write_weight=0.05,
+            erase_key_dim=16,
+            erase_key_value_free=True,
+            erase_collateral_weight=0.03,
+            erase_deadzone_margin=0.08,
+            use_intra_dedup=False,
+        )
+        writer = DirectKVMemoryWriter(D, L, specs, dynamic_rank=16, dynamic_mode="dynamic_ab", writer_cfg=cfg)
+        writer.train()
+        mask = torch.ones(B, T_c, dtype=torch.long)
+
+        # (1) Forward w_hat == 0 below threshold -> usage == 0, YET min_write_loss passes positive gradient to b_gates!
+        hs1 = tuple(torch.randn(B, T_c, D) for _ in range(L + 1))
+        m1 = writer(hs1, mask, is_pure_distractor=torch.tensor([False, False]))
+        self.assertIsNotNone(m1.min_write_loss)
+        self.assertAlmostEqual(m1.mean_usage(), 0.0, places=6)
+        writer.zero_grad(set_to_none=True)
+        m1.min_write_loss.backward()
+        b_gate_grad = writer.b_gates["self_attn__v_proj__32x32"].bias.grad
+        self.assertIsNotNone(b_gate_grad)
+        self.assertGreater(float(b_gate_grad.abs().item()), 1e-5)
+
+        # (2) Detached erase_collateral_loss gives ZERO gradient to b_gates while still updating erase_theta_logits!
+        with torch.no_grad():
+            writer.b_gates["self_attn__v_proj__32x32"].bias.fill_(1.0)
+        m_prev = writer(hs1, mask)
+        hs2 = tuple(torch.randn(B, T_c, D) for _ in range(L + 1))
+        m2 = writer(hs2, mask, prev_memory=m_prev.detach())
+        writer.zero_grad(set_to_none=True)
+        m2.erase_collateral_loss.backward()
+        collat_gate_grad = writer.b_gates["self_attn__v_proj__32x32"].bias.grad
+        self.assertTrue(collat_gate_grad is None or float(collat_gate_grad.abs().item()) == 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

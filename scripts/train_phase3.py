@@ -26,6 +26,7 @@ from dcm.data.natural_episodes import (
     HotpotQAMultiChunkSource,
     SquadMultiChunkSource,
     answer_contains_gold,
+    compute_dialogue_fact_score,
     compute_em,
     compute_token_f1,
     generate_natural_dialogue_episode,
@@ -111,6 +112,9 @@ def evaluate_suite(
     dcm_f1_sum = 0.0
     dcm_em_sum = 0.0
     dcm_contains_sum = 0.0
+    dcm_fact_sum = 0.0
+    empty_fact_sum = 0.0
+    swapped_fact_sum = 0.0
     legacy_em_sum = 0.0
 
     ep_count = 0
@@ -119,6 +123,7 @@ def evaluate_suite(
     ep_dcm_f1_sum = 0.0
 
     stale_leaks = 0
+    update_gold_hits = 0
     stale_total = 0
     mean_usage = 0.0
 
@@ -218,6 +223,8 @@ def evaluate_suite(
             empty_em_sum += e_em
             dcm_f1_sum += d_f1
             dcm_em_sum += d_em
+            dcm_fact_sum += compute_dialogue_fact_score(d_txt, gold_span, old_ans)
+            empty_fact_sum += compute_dialogue_fact_score(e_txt, gold_span, old_ans)
             if answer_contains_gold(d_txt, gold_span):
                 dcm_contains_sum += 1.0
             if normalize_answer(d_txt) == normalize_answer(gold):
@@ -231,9 +238,10 @@ def evaluate_suite(
 
             if old_ans:
                 stale_total += 1
-                if answer_contains_gold(d_txt, old_ans) and not answer_contains_gold(
-                    d_txt, gold_span
-                ):
+                has_gold = answer_contains_gold(d_txt, gold_span)
+                if has_gold:
+                    update_gold_hits += 1
+                if answer_contains_gold(d_txt, old_ans) and not has_gold:
                     stale_leaks += 1
 
             if swap_gen is not None:
@@ -241,6 +249,7 @@ def evaluate_suite(
                 swapped_q += 1
                 swapped_f1_sum += max_metric_over_golds(compute_token_f1, sw_txt, alts)
                 swapped_em_sum += max_metric_over_golds(compute_em, sw_txt, alts)
+                swapped_fact_sum += compute_dialogue_fact_score(sw_txt, gold_span, old_ans)
 
     dcm.train()
     n_q = max(1, total_q)
@@ -256,6 +265,10 @@ def evaluate_suite(
         f"{suite_name}_f1": d_f1_avg,
         f"{suite_name}_em": legacy_em_sum / n_q if suite_name == "v3" else (dcm_em_sum / n_q),
         f"{suite_name}_contains": dcm_contains_sum / n_q,
+        f"{suite_name}_fact": dcm_fact_sum / n_q,
+        f"{suite_name}_empty_fact": empty_fact_sum / n_q,
+        f"{suite_name}_swapped_fact": swapped_fact_sum / n_sw,
+        f"{suite_name}_upd_gold": (update_gold_hits / stale_total) if stale_total > 0 else 0.0,
         f"{suite_name}_teacher_f1": t_f1_avg,
         f"{suite_name}_teacher_em": teacher_em_sum / n_q,
         f"{suite_name}_empty_f1": e_f1_avg,
@@ -301,6 +314,8 @@ def main() -> None:
         cfg.data.val_squad_samples = args.val_samples
         cfg.data.val_hotpot_samples = args.val_samples
         cfg.data.val_dialogue_samples = args.val_samples
+        if cfg.data.val_squad_n1_samples > 0:
+            cfg.data.val_squad_n1_samples = args.val_samples
     if args.batch_size is not None:
         cfg.train.batch_size = args.batch_size
     if args.grad_accum_steps is not None:
@@ -401,12 +416,21 @@ def main() -> None:
     inter_step = cfg.train.intermediate_eval_chunk or 2
     val_n = cfg.data.eval_chunks[0] if cfg.data.eval_chunks else 4
     val_suites: dict[str, list[MultiChunkEpisode]] = {}
+    if squad_val is not None and cfg.data.val_squad_n1_samples > 0:
+        val_suites["squad_n1"] = squad_val.build_eval_episodes(
+            num_episodes=cfg.data.val_squad_n1_samples,
+            num_chunks=1,
+            seed=cfg.data.seed,
+            intermediate_eval_chunk=inter_step,
+            max_qas_per_target=cfg.data.squad_max_qas_per_para,
+        )
     if squad_val is not None and cfg.data.val_squad_samples > 0:
         val_suites["squad"] = squad_val.build_eval_episodes(
             num_episodes=cfg.data.val_squad_samples,
             num_chunks=val_n,
             seed=cfg.data.seed,
             intermediate_eval_chunk=inter_step,
+            max_qas_per_target=cfg.data.squad_max_qas_per_para,
         )
     if hotpot_val is not None and cfg.data.val_hotpot_samples > 0:
         val_suites["hotpot"] = hotpot_val.build_eval_episodes(
@@ -471,6 +495,13 @@ def main() -> None:
     )
     scheduler = _build_scheduler(optimizer, cfg.train.warmup_steps, cfg.train.max_steps)
 
+    stage1_cycle = _build_stratified_cycle(
+        squad_ratio=0.50 if squad_train is not None else 0.0,
+        hotpot_ratio=0.20 if hotpot_train is not None else 0.0,
+        dialogue_ratio=0.15,
+        synthetic_ratio=0.15,
+        cycle_len=20,
+    )
     cycle_base = _build_stratified_cycle(
         squad_ratio=cfg.data.squad_ratio if squad_train is not None else 0.0,
         hotpot_ratio=cfg.data.hotpot_ratio if hotpot_train is not None else 0.0,
@@ -478,27 +509,42 @@ def main() -> None:
         synthetic_ratio=cfg.data.synthetic_ratio,
         cycle_len=20,
     )
-    source_queue: list[str] = []
+    stage1_queue: list[str] = []
+    stage2_queue: list[str] = []
 
-    def _next_source() -> str:
-        if not source_queue:
+    def _next_source(in_stage1: bool) -> str:
+        if in_stage1:
+            if not stage1_queue:
+                block = list(stage1_cycle)
+                rng.shuffle(block)
+                stage1_queue.extend(block)
+            return stage1_queue.pop()
+        if not stage2_queue:
             block = list(cycle_base)
             rng.shuffle(block)
-            source_queue.extend(block)
-        return source_queue.pop()
+            stage2_queue.extend(block)
+        return stage2_queue.pop()
 
-    def _sample_homogeneous_batch(source: str, n_chunks: int, step_inter: int) -> list[MultiChunkEpisode]:
+    def _sample_homogeneous_batch(
+        source: str, n_chunks: int, step_inter: int, in_stage1: bool
+    ) -> list[MultiChunkEpisode]:
         bsz = cfg.train.batch_size
         if source == "squad" and squad_train is not None:
             return [
                 squad_train.sample_episode(
-                    num_chunks=n_chunks, rng=rng, intermediate_eval_chunk=step_inter
+                    num_chunks=n_chunks,
+                    rng=rng,
+                    intermediate_eval_chunk=step_inter,
+                    max_qas_per_target=cfg.data.squad_max_qas_per_para,
                 )
                 for _ in range(bsz)
             ]
         if source == "hotpot" and hotpot_train is not None:
+            hp_items = 1 if in_stage1 else cfg.data.hotpot_items_per_episode
             return [
-                hotpot_train.sample_episode(num_chunks=n_chunks, rng=rng)
+                hotpot_train.sample_episode(
+                    num_chunks=n_chunks, rng=rng, items_per_episode=hp_items
+                )
                 for _ in range(bsz)
             ]
         if source == "dialogue":
@@ -545,6 +591,7 @@ def main() -> None:
             "key_ent": 0.0,
             "distractor_gate": 0.0,
             "erase_collat": 0.0,
+            "min_write": 0.0,
         }
 
     running = _zero_running()
@@ -556,15 +603,26 @@ def main() -> None:
     pbar = tqdm(total=cfg.train.max_steps, desc="Phase 3 Training")
 
     while global_step < cfg.train.max_steps:
-        source = _next_source()
-        n_chunks = rng.randint(cfg.data.min_chunks, cfg.data.max_chunks)
+        in_stage1 = cfg.train.stage1_steps > 0 and global_step < cfg.train.stage1_steps
+        source = _next_source(in_stage1)
+        if in_stage1:
+            if source == "squad":
+                n_chunks = 1 if rng.random() < 0.70 else 2
+            elif source == "hotpot":
+                n_chunks = 2
+            else:
+                n_chunks = rng.choice([2, 3])
+        else:
+            n_chunks = rng.randint(cfg.data.min_chunks, cfg.data.max_chunks)
+            if source == "hotpot" and cfg.data.hotpot_items_per_episode >= 2:
+                n_chunks = max(4, n_chunks)
         cap_limit = rng.choice(cap_choices)
         step_inter = (
             rng.randint(1, n_chunks - 1)
             if (cfg.train.random_intermediate_chunk and n_chunks >= 2)
             else inter_step
         )
-        episodes = _sample_homogeneous_batch(source, n_chunks, step_inter)
+        episodes = _sample_homogeneous_batch(source, n_chunks, step_inter, in_stage1)
         batch = collator(episodes)
 
         mem = None
@@ -574,6 +632,7 @@ def main() -> None:
         ent_vals: list[torch.Tensor] = []
         dg_vals: list[torch.Tensor] = []
         ec_vals: list[torch.Tensor] = []
+        mw_vals: list[torch.Tensor] = []
 
         for t in range(n_chunks):
             c_ids = batch["chunk_input_ids"][t].to(device)
@@ -596,6 +655,8 @@ def main() -> None:
                 dg_vals.append(mem.distractor_gate_loss)
             if mem.erase_collateral_loss is not None:
                 ec_vals.append(mem.erase_collateral_loss)
+            if mem.min_write_loss is not None:
+                mw_vals.append(mem.min_write_loss)
 
             if (t + 1) == step_inter and batch["inter"] is not None:
                 inter = batch["inter"]
@@ -679,6 +740,9 @@ def main() -> None:
         mean_ec = torch.stack(ec_vals).mean() if ec_vals else final_loss.new_zeros(())
         if cfg.writer.erase_collateral_weight > 0.0 and ec_vals:
             total_loss = total_loss + float(cfg.writer.erase_collateral_weight) * mean_ec
+        mean_mw = torch.stack(mw_vals).mean() if mw_vals else final_loss.new_zeros(())
+        if cfg.writer.min_write_weight > 0.0 and mw_vals:
+            total_loss = total_loss + float(cfg.writer.min_write_weight) * mean_mw
 
         (total_loss / cfg.train.grad_accum_steps).backward()
         accum_counter += 1
@@ -691,6 +755,7 @@ def main() -> None:
         running["key_ent"] += float(mean_ke.detach().item()) / cfg.train.grad_accum_steps
         running["distractor_gate"] += float(mean_dg.detach().item()) / cfg.train.grad_accum_steps
         running["erase_collat"] += float(mean_ec.detach().item()) / cfg.train.grad_accum_steps
+        running["min_write"] += float(mean_mw.detach().item()) / cfg.train.grad_accum_steps
 
         if accum_counter < cfg.train.grad_accum_steps:
             continue
@@ -739,23 +804,49 @@ def main() -> None:
                 lm_vals.append(s_m[f"{s_name}_lm"])
 
             squad_ep = val_rec.get("squad_ep_f1", 0.0)
+            squad_n1_ep = val_rec.get("squad_n1_ep_f1", 0.0)
             hotpot_ep = val_rec.get("hotpot_ep_f1", 0.0)
-            dial_f1 = val_rec.get("dialogue_f1", 0.0)
+            dial_fact = val_rec.get("dialogue_fact", val_rec.get("dialogue_f1", 0.0))
             v3_em = val_rec.get("v3_em", 0.0)
-            composite = 0.30 * squad_ep + 0.25 * hotpot_ep + 0.30 * dial_f1 + 0.15 * v3_em
+            if "squad_n1" in val_suites:
+                composite = (
+                    0.25 * squad_ep
+                    + 0.10 * squad_n1_ep
+                    + 0.25 * hotpot_ep
+                    + 0.25 * dial_fact
+                    + 0.15 * v3_em
+                )
+            else:
+                composite = (
+                    0.30 * squad_ep
+                    + 0.25 * hotpot_ep
+                    + 0.30 * dial_fact
+                    + 0.15 * v3_em
+                )
             val_rec["composite_score"] = composite
             mean_val_lm = sum(lm_vals) / max(1, len(lm_vals))
 
+            n1_line = (
+                f"  SQuAD N1: F1={val_rec.get('squad_n1_f1',0)*100:.1f}% | EpF1={squad_n1_ep*100:.1f}% | "
+                f"slots={val_rec.get('squad_n1_slots',0):.1f} | lm={val_rec.get('squad_n1_lm',0):.2f} "
+                f"(Empty={val_rec.get('squad_n1_empty_f1',0)*100:.1f}%, Swp={val_rec.get('squad_n1_swapped_f1',0)*100:.1f}%, T={val_rec.get('squad_n1_teacher_f1',0)*100:.1f}%)\n"
+                if "squad_n1" in val_suites
+                else ""
+            )
             print(
                 f"\n[Eval @ step {global_step}] Score={composite*100:.1f}%\n"
-                f"  SQuAD   : F1={val_rec.get('squad_f1',0)*100:.1f}% | EpF1={squad_ep*100:.1f}% "
+                f"{n1_line}"
+                f"  SQuAD   : F1={val_rec.get('squad_f1',0)*100:.1f}% | EpF1={squad_ep*100:.1f}% | "
+                f"slots={val_rec.get('squad_slots',0):.1f} | lm={val_rec.get('squad_lm',0):.2f} "
                 f"(Empty={val_rec.get('squad_empty_f1',0)*100:.1f}%, Swp={val_rec.get('squad_swapped_f1',0)*100:.1f}%, T={val_rec.get('squad_teacher_f1',0)*100:.1f}%)\n"
-                f"  Hotpot  : F1={val_rec.get('hotpot_f1',0)*100:.1f}% | EpF1={hotpot_ep*100:.1f}% "
+                f"  Hotpot  : F1={val_rec.get('hotpot_f1',0)*100:.1f}% | EpF1={hotpot_ep*100:.1f}% | "
+                f"slots={val_rec.get('hotpot_slots',0):.1f} | lm={val_rec.get('hotpot_lm',0):.2f} "
                 f"(Empty={val_rec.get('hotpot_empty_f1',0)*100:.1f}%, Swp={val_rec.get('hotpot_swapped_f1',0)*100:.1f}%, T={val_rec.get('hotpot_teacher_f1',0)*100:.1f}%)\n"
-                f"  Dialogue: F1={dial_f1*100:.1f}% | Gold={val_rec.get('dialogue_contains',0)*100:.1f}% | "
-                f"Stale={val_rec.get('dialogue_stale_leak',0)*100:.1f}% (Swp={val_rec.get('dialogue_swapped_f1',0)*100:.1f}%, T={val_rec.get('dialogue_teacher_f1',0)*100:.1f}%)\n"
-                f"  Synth v3: EM={v3_em*100:.1f}% | Stale={val_rec.get('v3_stale_leak',0)*100:.1f}% | "
-                f"T={val_rec.get('v3_teacher_em',0)*100:.1f}%"
+                f"  Dialogue: Fact={dial_fact*100:.1f}% (Swp={val_rec.get('dialogue_swapped_fact',0)*100:.1f}%) | "
+                f"Gold={val_rec.get('dialogue_contains',0)*100:.1f}% | UpdGold={val_rec.get('dialogue_upd_gold',0)*100:.1f}% | "
+                f"Stale={val_rec.get('dialogue_stale_leak',0)*100:.1f}% | slots={val_rec.get('dialogue_slots',0):.1f} (T={val_rec.get('dialogue_teacher_f1',0)*100:.1f}%)\n"
+                f"  Synth v3: EM={v3_em*100:.1f}% | UpdGold={val_rec.get('v3_upd_gold',0)*100:.1f}% | Stale={val_rec.get('v3_stale_leak',0)*100:.1f}% | "
+                f"slots={val_rec.get('v3_slots',0):.1f} (T={val_rec.get('v3_teacher_em',0)*100:.1f}%)"
             )
 
             with metrics_file.open("a", encoding="utf-8") as fh:
