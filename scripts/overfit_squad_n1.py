@@ -7,18 +7,20 @@ import json
 import math
 from pathlib import Path
 import random
+import re
 from typing import Any, Optional
 
 import torch
 from tqdm.auto import tqdm
 
 from dcm.config import load_config, save_config
-from dcm.data.multi_chunk import DCMMultiChunkCollator, MultiChunkEpisode
+from dcm.data.multi_chunk import DCMMultiChunkCollator, EpisodeQA, MultiChunkEpisode
 from dcm.data.natural_episodes import (
     SquadMultiChunkSource,
     compute_em,
     compute_token_f1,
     max_metric_over_golds,
+    normalize_squad_answer,
 )
 from dcm.losses import compute_distillation_loss_from_topk
 from dcm.model import DCMModel, load_base_model_and_tokenizer
@@ -301,6 +303,328 @@ def evaluate_overfit(
     return metrics, samples, cached_baselines
 
 
+def _answer_bucket(ans: str) -> str:
+    if any(ch.isdigit() for ch in ans):
+        return "has_digit"
+    if ans[:1].isupper():
+        return "is_cap"
+    return "other"
+
+
+def _build_counterfactual_probes(
+    fixed_episodes: list[MultiChunkEpisode],
+    seed: int,
+    max_probes: int = 128,
+) -> list[dict[str, Any]]:
+    """Collect unique QAs whose answer appears in chunk body and build counterfactual swaps."""
+    cf_rng = random.Random(seed + 99_000)
+    unique_items: list[tuple[int, EpisodeQA]] = []
+    buckets: dict[str, list[tuple[int, str]]] = {
+        "has_digit": [],
+        "is_cap": [],
+        "other": [],
+    }
+    all_candidates: list[tuple[int, str]] = []
+
+    for ep_idx, ep in enumerate(fixed_episodes):
+        seen_q: set[str] = set()
+        chunk = ep.chunks[0]
+        body = chunk.split(": ", 1)[1] if ": " in chunk else chunk
+        for qa in ep.final_qas:
+            q_key = qa.question.strip()
+            if q_key in seen_q:
+                continue
+            seen_q.add(q_key)
+            ans = qa.answer.strip()
+            norm_ans = normalize_squad_answer(ans)
+            if len(ans) < 2 or not norm_ans:
+                continue
+            pat_str = (
+                (r"(?<!\w)" if ans[0].isalnum() else "")
+                + re.escape(ans)
+                + (r"(?!\w)" if ans[-1].isalnum() else "")
+            )
+            if not re.search(pat_str, body, flags=re.IGNORECASE):
+                continue
+            unique_items.append((ep_idx, qa))
+            bucket = _answer_bucket(ans)
+            buckets[bucket].append((ep_idx, ans))
+            all_candidates.append((ep_idx, ans))
+
+    cf_rng.shuffle(unique_items)
+    probes: list[dict[str, Any]] = []
+    for ep_idx, qa in unique_items:
+        if len(probes) >= max_probes:
+            break
+        gold_orig = qa.answer.strip()
+        norm_orig = normalize_squad_answer(gold_orig)
+        orig_chunk = fixed_episodes[ep_idx].chunks[0]
+        norm_orig_chunk = normalize_squad_answer(orig_chunk)
+        bucket = _answer_bucket(gold_orig)
+
+        pool = [c for c in buckets[bucket] if c[0] != ep_idx]
+        fallback = [c for c in all_candidates if c[0] != ep_idx]
+        cf_rng.shuffle(pool)
+        cf_rng.shuffle(fallback)
+
+        chosen_cf: Optional[str] = None
+        for _, cand in pool + fallback:
+            norm_cand = normalize_squad_answer(cand)
+            if norm_cand == norm_orig or norm_cand in norm_orig_chunk:
+                continue
+            chosen_cf = cand
+            break
+        if chosen_cf is None:
+            continue
+
+        pat_str = (
+            (r"(?<!\w)" if gold_orig[0].isalnum() else "")
+            + re.escape(gold_orig)
+            + (r"(?!\w)" if gold_orig[-1].isalnum() else "")
+        )
+        pattern = re.compile(pat_str, flags=re.IGNORECASE)
+        cf_chunk = pattern.sub(lambda _: chosen_cf, orig_chunk)
+        if cf_chunk == orig_chunk or norm_orig in normalize_squad_answer(cf_chunk):
+            continue
+
+        probes.append(
+            {
+                "ep_idx": ep_idx,
+                "qa": qa,
+                "orig_chunk": orig_chunk,
+                "cf_chunk": cf_chunk,
+                "gold_orig": gold_orig,
+                "gold_cf": chosen_cf,
+            }
+        )
+    return probes
+
+
+@torch.no_grad()
+def run_counterfactual_probe(
+    dcm: DCMModel,
+    tokenizer: Any,
+    fixed_episodes: list[MultiChunkEpisode],
+    collator: DCMMultiChunkCollator,
+    max_new_tokens: int,
+    device: torch.device,
+    seed: int,
+    max_probes: int = 128,
+    batch_size: int = 8,
+) -> tuple[dict[str, Any], list[dict[str, str]]]:
+    """Test whether DCM reads counterfactual spans or regurgitates memorized answers."""
+    probes = _build_counterfactual_probes(
+        fixed_episodes=fixed_episodes, seed=seed, max_probes=max_probes
+    )
+    if not probes:
+        raise RuntimeError("Counterfactual probe found 0 valid span-swap pairs.")
+
+    was_training = dcm.training
+    dcm.eval()
+
+    cf_episodes: list[MultiChunkEpisode] = []
+    orig_episodes: list[MultiChunkEpisode] = []
+    cf_orig_lbl_episodes: list[MultiChunkEpisode] = []
+    for p in probes:
+        qa: EpisodeQA = p["qa"]
+        gold_orig: str = p["gold_orig"]
+        gold_cf: str = p["gold_cf"]
+        cf_episodes.append(
+            MultiChunkEpisode(
+                chunks=[p["cf_chunk"]],
+                intermediate_qas=[],
+                final_qas=[
+                    EpisodeQA(
+                        question=qa.question,
+                        answer=gold_cf,
+                        task_type=qa.task_type,
+                        source_chunk=0,
+                        eval_chunk=1,
+                        system_prompt=qa.system_prompt,
+                        use_qa_header=qa.use_qa_header,
+                        alt_answers=(gold_cf,),
+                        gold_span=gold_cf,
+                    )
+                ],
+                source="squad",
+            )
+        )
+        orig_episodes.append(
+            MultiChunkEpisode(
+                chunks=[p["orig_chunk"]],
+                intermediate_qas=[],
+                final_qas=[
+                    EpisodeQA(
+                        question=qa.question,
+                        answer=gold_orig,
+                        task_type=qa.task_type,
+                        source_chunk=0,
+                        eval_chunk=1,
+                        system_prompt=qa.system_prompt,
+                        use_qa_header=qa.use_qa_header,
+                        alt_answers=(gold_orig,),
+                        gold_span=gold_orig,
+                    )
+                ],
+                source="squad",
+            )
+        )
+        cf_orig_lbl_episodes.append(
+            MultiChunkEpisode(
+                chunks=[p["cf_chunk"]],
+                intermediate_qas=[],
+                final_qas=[
+                    EpisodeQA(
+                        question=qa.question,
+                        answer=gold_orig,
+                        task_type=qa.task_type,
+                        source_chunk=0,
+                        eval_chunk=1,
+                        system_prompt=qa.system_prompt,
+                        use_qa_header=qa.use_qa_header,
+                        alt_answers=(gold_orig,),
+                        gold_span=gold_orig,
+                    )
+                ],
+                source="squad",
+            )
+        )
+
+    total_n = 0
+    total_b = 0
+    t_cf_f1_cf_sum = 0.0
+    t_cf_f1_orig_sum = 0.0
+    d_orig_f1_orig_sum = 0.0
+    d_cf_f1_cf_sum = 0.0
+    d_cf_f1_orig_sum = 0.0
+    d_cf_nll_cf_sum = 0.0
+    d_cf_nll_orig_sum = 0.0
+    samples: list[dict[str, str]] = []
+
+    for start in range(0, len(probes), batch_size):
+        end = min(len(probes), start + batch_size)
+        cf_batch = collator(cf_episodes[start:end])
+        orig_batch = collator(orig_episodes[start:end])
+        cf_orig_lbl_batch = collator(cf_orig_lbl_episodes[start:end])
+
+        mem_orig = dcm.write_memory(
+            orig_batch["chunk_input_ids"][0].to(device),
+            orig_batch["chunk_attention_mask"][0].to(device),
+            prev_memory=None,
+        )
+        mem_cf = dcm.write_memory(
+            cf_batch["chunk_input_ids"][0].to(device),
+            cf_batch["chunk_attention_mask"][0].to(device),
+            prev_memory=None,
+        )
+
+        cf_final = cf_batch["final"]
+        orig_final = orig_batch["final"]
+        cf_orig_lbl_final = cf_orig_lbl_batch["final"]
+
+        # NLL on cf_chunk memory against gold_cf vs deleted gold_orig.
+        cf_s_ids = cf_final["student_input_ids"].to(device)
+        cf_s_mask = cf_final["student_attention_mask"].to(device)
+        cf_s_labels = cf_final["student_labels"].to(device)
+        logits_cf = dcm.forward_student(cf_s_ids, cf_s_mask, mem_cf, enable_static=True)
+        _, stats_cf = compute_distillation_loss_from_topk(
+            logits_cf, cf_s_labels, None, None, None, lambda_kd=0.0, lambda_lm=1.0
+        )
+        d_cf_nll_cf_sum += stats_cf["lm_loss"]
+
+        co_s_ids = cf_orig_lbl_final["student_input_ids"].to(device)
+        co_s_mask = cf_orig_lbl_final["student_attention_mask"].to(device)
+        co_s_labels = cf_orig_lbl_final["student_labels"].to(device)
+        logits_co = dcm.forward_student(co_s_ids, co_s_mask, mem_cf, enable_static=True)
+        _, stats_co = compute_distillation_loss_from_topk(
+            logits_co, co_s_labels, None, None, None, lambda_kd=0.0, lambda_lm=1.0
+        )
+        d_cf_nll_orig_sum += stats_co["lm_loss"]
+        total_b += 1
+
+        t_cf_gen = dcm.generate_with_memory(
+            cf_final["teacher_gen_input_ids"].to(device),
+            cf_final["teacher_gen_attention_mask"].to(device),
+            None,
+            max_new_tokens=max_new_tokens,
+            enable_static=False,
+            eos_token_id=tokenizer.eos_token_id,
+            pad_token_id=tokenizer.pad_token_id,
+        )
+        d_orig_gen = dcm.generate_with_memory(
+            orig_final["student_gen_input_ids"].to(device),
+            orig_final["student_gen_attention_mask"].to(device),
+            mem_orig,
+            max_new_tokens=max_new_tokens,
+            enable_static=True,
+            eos_token_id=tokenizer.eos_token_id,
+            pad_token_id=tokenizer.pad_token_id,
+        )
+        d_cf_gen = dcm.generate_with_memory(
+            cf_final["student_gen_input_ids"].to(device),
+            cf_final["student_gen_attention_mask"].to(device),
+            mem_cf,
+            max_new_tokens=max_new_tokens,
+            enable_static=True,
+            eos_token_id=tokenizer.eos_token_id,
+            pad_token_id=tokenizer.pad_token_id,
+        )
+
+        for i in range(end - start):
+            p = probes[start + i]
+            gold_orig = p["gold_orig"]
+            gold_cf = p["gold_cf"]
+            t_txt = tokenizer.decode(t_cf_gen[i], skip_special_tokens=True)
+            do_txt = tokenizer.decode(d_orig_gen[i], skip_special_tokens=True)
+            dc_txt = tokenizer.decode(d_cf_gen[i], skip_special_tokens=True)
+
+            total_n += 1
+            t_cf_f1_cf_sum += compute_token_f1(t_txt, gold_cf)
+            t_cf_f1_orig_sum += compute_token_f1(t_txt, gold_orig)
+            d_orig_f1_orig_sum += compute_token_f1(do_txt, gold_orig)
+            d_cf_f1_cf_sum += compute_token_f1(dc_txt, gold_cf)
+            d_cf_f1_orig_sum += compute_token_f1(dc_txt, gold_orig)
+
+            if len(samples) < 8:
+                samples.append(
+                    {
+                        "question": p["qa"].question,
+                        "gold_orig": gold_orig,
+                        "gold_cf": gold_cf,
+                        "teacher_cf": t_txt,
+                        "dcm_orig": do_txt,
+                        "dcm_cf": dc_txt,
+                    }
+                )
+
+    if was_training:
+        dcm.train()
+
+    n = max(1, total_n)
+    nb = max(1, total_b)
+    dcm_cf_f1_cf = d_cf_f1_cf_sum / n
+    dcm_cf_f1_orig = d_cf_f1_orig_sum / n
+    if dcm_cf_f1_cf < 0.20 or dcm_cf_f1_orig > dcm_cf_f1_cf:
+        cf_verdict = "MEMORIZATION_HASH (Pivot to Path B)"
+    elif dcm_cf_f1_cf >= 0.35 and dcm_cf_f1_cf > dcm_cf_f1_orig + 0.15:
+        cf_verdict = "REAL_EXTRACTION (Eligible for Gate 2)"
+    else:
+        cf_verdict = "MIXED"
+
+    res = {
+        "num_probes": total_n,
+        "teacher_cf_f1_cf": t_cf_f1_cf_sum / n,
+        "teacher_cf_f1_orig": t_cf_f1_orig_sum / n,
+        "dcm_orig_f1_orig": d_orig_f1_orig_sum / n,
+        "dcm_cf_f1_cf": dcm_cf_f1_cf,
+        "dcm_cf_f1_orig": dcm_cf_f1_orig,
+        "dcm_cf_nll_cf": d_cf_nll_cf_sum / nb,
+        "dcm_cf_nll_orig": d_cf_nll_orig_sum / nb,
+        "verdict": cf_verdict,
+    }
+    return res, samples
+
+
 def _compute_verdict(metrics: dict[str, Any]) -> str:
     dcm_f1 = float(metrics["dcm_f1"])
     delta_f1 = float(metrics["delta_f1_ep"])
@@ -341,6 +665,7 @@ def main() -> None:
     parser.add_argument("--init-from", type=str, default="runs/phase2_recurrent_v7/last.pt")
     parser.add_argument("--output-dir", type=str, default="runs/overfit_squad_n1")
     parser.add_argument("--num-paragraphs", type=int, default=64)
+    parser.add_argument("--val-paragraphs", type=int, default=64)
     parser.add_argument("--max-qas-per-para", type=int, default=6)
     parser.add_argument("--max-steps", type=int, default=1000)
     parser.add_argument("--eval-every", type=int, default=200)
@@ -562,6 +887,7 @@ def main() -> None:
             _log_eval(step, last_metrics, metrics_file)
 
     pbar.close()
+    dcm.save_checkpoint(out_dir / "last.pt", extra={"step": args.max_steps})
 
     print("\n=== Sample Predictions (Final Eval) ===", flush=True)
     for idx, sp in enumerate(last_samples, start=1):
@@ -584,6 +910,85 @@ def main() -> None:
         f"dNLL_ep={last_metrics['delta_nll_ep']:+.3f}",
         flush=True,
     )
+
+    print("\n=== Counterfactual Span-Swap Probe ===", flush=True)
+    cf_metrics, cf_samples = run_counterfactual_probe(
+        dcm=dcm,
+        tokenizer=tokenizer,
+        fixed_episodes=fixed_episodes,
+        collator=collator,
+        max_new_tokens=cfg.train.max_new_tokens,
+        device=device,
+        seed=args.seed,
+        max_probes=128,
+    )
+    with metrics_file.open("a", encoding="utf-8") as fh:
+        fh.write(
+            json.dumps(
+                {"step": args.max_steps, "type": "counterfactual_probe", **cf_metrics}
+            )
+            + "\n"
+        )
+    for idx, sp in enumerate(cf_samples, start=1):
+        print(
+            f"[CF {idx}] Q: {sp['question']}\n"
+            f"    Orig -> CF : {sp['gold_orig']} -> {sp['gold_cf']}\n"
+            f"    Teacher(CF): {sp['teacher_cf']}\n"
+            f"    DCM(Orig)  : {sp['dcm_orig']}\n"
+            f"    DCM(CF)    : {sp['dcm_cf']}",
+            flush=True,
+        )
+    print(
+        f"\n=== COUNTERFACTUAL PROBE VERDICT ({cf_metrics['num_probes']} probes): {cf_metrics['verdict']} ===\n"
+        f"Teacher(CF) F1_cf={cf_metrics['teacher_cf_f1_cf']*100:.1f}% (F1_orig={cf_metrics['teacher_cf_f1_orig']*100:.1f}%) | "
+        f"DCM(Orig) F1_orig={cf_metrics['dcm_orig_f1_orig']*100:.1f}%\n"
+        f"DCM(CF) F1_cf={cf_metrics['dcm_cf_f1_cf']*100:.1f}% (NLL_cf={cf_metrics['dcm_cf_nll_cf']:.3f}) | "
+        f"DCM(CF) F1_orig={cf_metrics['dcm_cf_f1_orig']*100:.1f}% (NLL_orig={cf_metrics['dcm_cf_nll_orig']:.3f})",
+        flush=True,
+    )
+
+    if args.val_paragraphs > 0:
+        print(
+            f"\n=== Unseen Val SQuAD N=1 Probe ({args.val_paragraphs} paragraphs) ===",
+            flush=True,
+        )
+        squad_val = SquadMultiChunkSource(
+            split="val", seed=args.seed, max_chunk_words=cfg.data.max_chunk_words
+        )
+        val_episodes = _build_unique_squad_n1_episodes(
+            squad_val,
+            num_paragraphs=args.val_paragraphs,
+            max_qas_per_para=args.max_qas_per_para,
+            seed=args.seed + 500,
+        )
+        val_metrics, _, _ = evaluate_overfit(
+            dcm=dcm,
+            tokenizer=tokenizer,
+            episodes=val_episodes,
+            collator=collator,
+            max_new_tokens=cfg.train.max_new_tokens,
+            device=device,
+            eval_batch_size=args.batch_size,
+            cached_baselines=None,
+        )
+        with metrics_file.open("a", encoding="utf-8") as fh:
+            fh.write(
+                json.dumps(
+                    {"step": args.max_steps, "type": "unseen_val", **val_metrics}
+                )
+                + "\n"
+            )
+        print(
+            f"[Unseen Val N=1] "
+            f"DCM {val_metrics['dcm_f1']*100:5.1f}% / {val_metrics['dcm_nll']:.3f} | "
+            f"Swp {val_metrics['swapped_f1']*100:5.1f}% / {val_metrics['swapped_nll']:.3f} | "
+            f"Empty {val_metrics['empty_f1']*100:5.1f}% / {val_metrics['empty_nll']:.3f} | "
+            f"Teacher {val_metrics['teacher_f1']*100:5.1f}% / {val_metrics['teacher_nll']:.3f} | "
+            f"dF1_ep {val_metrics['delta_f1_ep']*100:+5.1f}pp | "
+            f"dNLL_ep {val_metrics['delta_nll_ep']:+5.3f} | "
+            f"slots {val_metrics['slots']:4.1f}",
+            flush=True,
+        )
 
 
 if __name__ == "__main__":

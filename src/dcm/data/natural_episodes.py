@@ -402,16 +402,29 @@ class SquadMultiChunkSource:
             title = str(row["title"]).replace("_", " ").strip()
             ctx = str(row["context"]).strip()
             ans_dict = row.get("answers") or {}
-            texts = [str(t).strip() for t in (ans_dict.get("text") or []) if str(t).strip()]
-            starts = [int(s) for s in (ans_dict.get("answer_start") or [])]
-            if not ctx or not texts:
+            raw_texts = ans_dict.get("text") or []
+            raw_starts = ans_dict.get("answer_start") or []
+            valid_pairs: list[tuple[str, Optional[int]]] = []
+            for idx_t, t in enumerate(raw_texts):
+                t_clean = str(t).strip()
+                if not normalize_squad_answer(t_clean):
+                    continue
+                s_val = int(raw_starts[idx_t]) if idx_t < len(raw_starts) else None
+                valid_pairs.append((t_clean, s_val))
+            if not ctx or not valid_pairs:
                 continue
+            texts = [t for t, _ in valid_pairs]
+            first_ans, first_start = valid_pairs[0]
             by_title_para.setdefault(title, {}).setdefault(ctx, []).append(
                 {
                     "question": str(row["question"]).strip(),
                     "answers": tuple(dict.fromkeys(texts)),
-                    "answer": texts[0],
-                    "answer_start": starts[0] if starts else max(0, ctx.find(texts[0])),
+                    "answer": first_ans,
+                    "answer_start": (
+                        first_start
+                        if first_start is not None
+                        else max(0, ctx.find(first_ans))
+                    ),
                 }
             )
 
@@ -499,6 +512,17 @@ class SquadMultiChunkSource:
                 max_words=self.max_chunk_words,
                 prefix=f"{art['title']}: ",
             )
+            norm_chunk = normalize_squad_answer(chunk_text)
+            in_window = [
+                qa
+                for qa in chosen_qas
+                if normalize_squad_answer(qa["answer"])
+                and normalize_squad_answer(qa["answer"]) in norm_chunk
+            ]
+            if in_window:
+                chosen_qas = list(in_window)
+                while len(chosen_qas) < per_target:
+                    chosen_qas.append(in_window[len(chosen_qas) % len(in_window)])
             chunks[pos] = chunk_text
             target_records.append((pos, para, chosen_qas))
 
