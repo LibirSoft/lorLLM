@@ -198,6 +198,8 @@ class CompactHyperMemoryWriter(nn.Module):
         self.val_layer_projs = nn.ModuleDict()
         self.b_film_gamma = nn.ParameterDict()
         self.b_log_scales = nn.ParameterDict()
+        self.b_gates = nn.ModuleDict()
+        self.key_ridge_logits = nn.ParameterDict()
 
         for (sfx, in_feat, out_feat), indices in grouped_indices.items():
             head_key = _sanitize_key(f"{sfx}__{in_feat}x{out_feat}")
@@ -235,7 +237,15 @@ class CompactHyperMemoryWriter(nn.Module):
                 torch.zeros(1, num_grp, 1, out_feat, dtype=torch.float32)
             )
             self.b_log_scales[head_key] = nn.Parameter(
-                torch.full((1, num_grp, dynamic_rank, 1), math.log(0.06), dtype=torch.float32)
+                torch.full((1, num_grp, dynamic_rank, 1), math.log(0.10), dtype=torch.float32)
+            )
+            g_proj = nn.Linear(self.writer_dim, 1)
+            nn.init.zeros_(g_proj.weight)
+            nn.init.zeros_(g_proj.bias)
+            self.b_gates[head_key] = g_proj
+
+            self.key_ridge_logits[head_key] = nn.Parameter(
+                torch.tensor(-1.5, dtype=torch.float32)
             )
 
         layer_ids = [
@@ -360,7 +370,14 @@ class CompactHyperMemoryWriter(nn.Module):
         div_denom = max(1, self.dynamic_rank * max(1, self.dynamic_rank - 1))
         attn_diversity_loss = ((gram * off_diag).square().sum(dim=(-2, -1)) / div_denom).mean()
 
-        A_direct = torch.einsum("bnrt,bntd->bnrd", key_attn_w, X_in)
+        valid_f = valid_mask.float()
+        valid_denom = valid_f.sum(dim=1, keepdim=True).clamp_min(1.0)
+        x_in_mean = (
+            (X_in * valid_f.view(batch_size, 1, seq_len, 1)).sum(dim=2, keepdim=True)
+            / valid_denom.view(batch_size, 1, 1, 1)
+        )
+        X_in_centered = X_in - x_in_mean
+        A_direct = torch.einsum("bnrt,bntd->bnrd", key_attn_w, X_in_centered)
 
         vq = self.val_q_proj(s_t) * scale_attn
         vk = self.val_k_proj(tok_feat)
@@ -404,8 +421,14 @@ class CompactHyperMemoryWriter(nn.Module):
                 + self.layer_a_scale_deltas[head_key]
             ).clamp(-4.0, 4.0)
             a_scale = torch.exp(log_scale)
-            a_chunk_unit = F.normalize(a_raw, p=2, dim=-1, eps=1e-6)
-            a_chunk = a_chunk_unit * a_scale
+            a_unit = F.normalize(a_raw, p=2, dim=-1, eps=1e-6)
+            gram_k = torch.matmul(a_unit, a_unit.transpose(-1, -2))
+            eye_r = torch.eye(self.dynamic_rank, device=device, dtype=torch.float32).view(
+                1, 1, self.dynamic_rank, self.dynamic_rank
+            )
+            ridge = F.softplus(self.key_ridge_logits[head_key]).view(1, 1, 1, 1) + 0.05
+            a_orth = torch.linalg.solve(gram_k + ridge * eye_r, a_unit)
+            a_chunk = F.normalize(a_orth, p=2, dim=-1, eps=1e-6) * a_scale
 
             b_raw = (1.0 + self.b_film_gamma[head_key]) * (
                 self.b_heads[head_key](v_bidir_grp)
@@ -414,9 +437,10 @@ class CompactHyperMemoryWriter(nn.Module):
             )
             b_unit = F.normalize(b_raw, p=2, dim=-1, eps=1e-6)
             b_scale = torch.exp(
-                self.b_log_scales[head_key].clamp(math.log(0.01), math.log(1.5))
+                self.b_log_scales[head_key].clamp(math.log(0.01), math.log(2.0))
             )
-            b_chunk = (b_unit * b_scale).transpose(-1, -2)  # (B, G, out_features, r)
+            b_gate = torch.sigmoid(self.b_gates[head_key](v_bidir_grp))
+            b_chunk = (b_unit * b_scale * b_gate).transpose(-1, -2)  # (B, G, out_features, r)
 
             first_name = self.target_specs[indices[0]].name
             has_prev_weights = (

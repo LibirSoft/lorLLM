@@ -45,8 +45,8 @@ data:
 
 train:
   output_dir: "runs/phase4_compact_writer_s1"
-  batch_size: 2
-  grad_accum_steps: 4
+  batch_size: 4
+  grad_accum_steps: 2
   lr: 0.0003
   weight_decay: 0.01
   warmup_steps: 150
@@ -58,6 +58,6 @@ train:
   lambda_lm: 0.5
   kd_temperature: 1.0
   kd_top_k: 64
-  student_grad_checkpointing: true
+  student_grad_checkpointing: false
   max_new_tokens: 24
   seed: 42

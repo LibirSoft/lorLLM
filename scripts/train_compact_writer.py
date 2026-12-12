@@ -602,6 +602,7 @@ def main() -> None:
         "a_log_scales",
         "layer_a_scale_deltas",
         "a_hyper_scales",
+        "key_ridge_logits",
         "pos_logit_mu",
         "pos_log_sigma",
     )
@@ -692,11 +693,13 @@ def main() -> None:
         step_a = 0.0
         step_cf = 0.0
 
+        synth_prob = 0.50 if step <= 250 else 0.15
+
         for _ in range(cfg.train.grad_accum_steps):
             eps: list[MultiChunkEpisode] = []
             cf_hits = 0
             for _b in range(cfg.train.batch_size):
-                if train_mix_rng.random() < 0.20:
+                if train_mix_rng.random() < synth_prob:
                     ep = sample_synthetic_n1_episode(
                         "train", train_mix_rng, probes_per_para=cfg.data.probes_per_para
                     )
@@ -723,7 +726,7 @@ def main() -> None:
                 t_mask,
                 t_labels,
                 top_k=cfg.train.kd_top_k or 64,
-                chunk_batch_size=6,
+                chunk_batch_size=8,
             )
             mem = dcm.write_memory(c_ids, c_mask, prev_memory=None)
             mem_qa = mem.repeat_interleave(q_per_ep)
