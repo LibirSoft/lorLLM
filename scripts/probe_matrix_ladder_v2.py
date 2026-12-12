@@ -21,16 +21,8 @@ from typing import Any, Optional
 
 import torch
 import torch.nn.functional as F
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
-from transformers.models.qwen3.modeling_qwen3 import (
-    eager_attention_forward,
-    repeat_kv,
-)
-
-try:
-    from transformers.masking_utils import ALL_MASK_ATTENTION_FUNCTIONS
-except ImportError:  # pragma: no cover
-    ALL_MASK_ATTENTION_FUNCTIONS = None
+import transformers.models.qwen3.modeling_qwen3 as qwen3_mod
+from transformers.models.qwen3.modeling_qwen3 import repeat_kv
 
 from dcm.config import ExperimentConfig, ModelConfig
 from dcm.data.multi_chunk import DCMMultiChunkCollator, EpisodeQA, MultiChunkEpisode, generate_multi_chunk_episodes
@@ -268,6 +260,7 @@ class LadderAttentionController:
         self.favor_gamma: float = 6.0
 
         self.handles: list[Any] = []
+        self._orig_eager_fn = qwen3_mod.eager_attention_forward
         self._register()
 
     def _register(self) -> None:
@@ -289,7 +282,7 @@ class LadderAttentionController:
                 ctrl.cap_v[l_idx] = value.detach()
 
             if ctrl.read_mode == "off" or l_idx not in ctrl.mem_state:
-                return eager_attention_forward(
+                return ctrl._orig_eager_fn(
                     module, query, key, value, attention_mask, scaling=scaling, dropout=dropout, **kwargs
                 )
 
@@ -396,10 +389,8 @@ class LadderAttentionController:
 
             raise ValueError(f"Unknown read_mode {ctrl.read_mode!r}")
 
-        ALL_ATTENTION_FUNCTIONS["dcm_ladder"] = dcm_ladder_attention
-        if ALL_MASK_ATTENTION_FUNCTIONS is not None and "eager" in ALL_MASK_ATTENTION_FUNCTIONS:
-            ALL_MASK_ATTENTION_FUNCTIONS["dcm_ladder"] = ALL_MASK_ATTENTION_FUNCTIONS["eager"]
-        self.base_model.set_attn_implementation("dcm_ladder")
+        qwen3_mod.eager_attention_forward = dcm_ladder_attention
+        self.base_model.set_attn_implementation("eager")
 
         # Register lightweight pre-RoPE k_norm/q_norm capture hooks + rotary position offset hook
         for l_idx, layer in enumerate(self.base_model.model.layers):
@@ -738,6 +729,16 @@ def run_diag2_a0_and_causal_sufficiency(
             mex = compute_sliced_metrics(a0ex_logits, ex_q_lbl)
             a0ex_t0 += mex["nll_tok0"]; a0ex_all += mex["nll_all"]; a0ex_top1 += mex["tok0_top1"]
             ex_n += 1
+            if nb == 0:
+                print(
+                    f"  [Fast Plumbing Check Batch 0] Teacher all={mt['nll_all']:.3f} tok0={mt['nll_tok0']:.3f} | "
+                    f"A0_exact all={mex['nll_all']:.3f} tok0={mex['nll_tok0']:.3f} | Empty all={me['nll_all']:.3f}",
+                    flush=True,
+                )
+                assert mt["nll_all"] < 2.5, f"Teacher NLL abnormally high ({mt['nll_all']:.3f}); causal mask broken!"
+                assert abs(mex["nll_all"] - mt["nll_all"]) < 0.05, (
+                    f"A0_exact ({mex['nll_all']:.3f}) != Teacher ({mt['nll_all']:.3f}); KV plumbing broken!"
+                )
 
         # Raw-split A0 (raw chunk KV + student chat prompt)
         c_ids = b["chunk_input_ids"][0].to(device)
