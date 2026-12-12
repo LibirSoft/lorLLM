@@ -109,7 +109,7 @@ class TestCompactHyperMemoryWriter(unittest.TestCase):
 
         # Check exact A/B shapes and BF16 byte accounting
         mem1_bf16 = mem1.to(dtype=torch.bfloat16)
-        expected_elems = num_layers * (rank * hidden_size + hidden_size * rank + rank * hidden_size + inter_size * rank)
+        expected_elems = bsz * num_layers * (rank * hidden_size + hidden_size * rank + rank * hidden_size + inter_size * rank)
         self.assertEqual(mem1_bf16.memory_bytes(), expected_elems * 2)
 
         # Check repeat_interleave and roll_batch preserve latent_state
