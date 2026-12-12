@@ -753,7 +753,7 @@ def run_diag2_a0_and_causal_sufficiency(
             a0r_gen = base_model.generate(
                 input_ids=f["student_gen_input_ids"].to(device),
                 attention_mask=f["student_gen_attention_mask"].to(device),
-                max_new_tokens=32, do_sample=False,
+                max_new_tokens=16, do_sample=False,
                 pad_token_id=tokenizer.pad_token_id, eos_token_id=tokenizer.eos_token_id,
             )
         mr = compute_sliced_metrics(a0r_logits, s_lbl)
@@ -762,13 +762,13 @@ def run_diag2_a0_and_causal_sufficiency(
         t_gen = base_model.generate(
             input_ids=f["teacher_gen_input_ids"].to(device),
             attention_mask=f["teacher_gen_attention_mask"].to(device),
-            max_new_tokens=32, do_sample=False,
+            max_new_tokens=16, do_sample=False,
             pad_token_id=tokenizer.pad_token_id, eos_token_id=tokenizer.eos_token_id,
         )
         e_gen = base_model.generate(
             input_ids=f["student_gen_input_ids"].to(device),
             attention_mask=f["student_gen_attention_mask"].to(device),
-            max_new_tokens=32, do_sample=False,
+            max_new_tokens=16, do_sample=False,
             pad_token_id=tokenizer.pad_token_id, eos_token_id=tokenizer.eos_token_id,
         )
         pt = f["teacher_gen_input_ids"].shape[1]
@@ -875,6 +875,10 @@ def run_diag2_a0_and_causal_sufficiency(
             hm[l, h] = 1.0
         head_masks[K] = hm
 
+        if K == 224:
+            sufficiency[K] = dict(baselines["a0_raw"])
+            continue
+
         kt0 = kall = ktop1 = kf1 = 0.0
         knq = 0
         for b in t_batches:
@@ -888,7 +892,7 @@ def run_diag2_a0_and_causal_sufficiency(
                 lg = base_model(input_ids=b["s_ids"], attention_mask=b["s_mask"], use_cache=False).logits
                 gn = base_model.generate(
                     input_ids=b["s_gen_ids"], attention_mask=b["s_gen_mask"],
-                    max_new_tokens=32, do_sample=False,
+                    max_new_tokens=16, do_sample=False,
                     pad_token_id=tokenizer.pad_token_id, eos_token_id=tokenizer.eos_token_id,
                 )
             mk = compute_sliced_metrics(lg, b["s_lbl"])
@@ -947,7 +951,7 @@ def eval_joint_softmax_rung_a(
             dl = base_model(input_ids=b["s_ids"], attention_mask=b["s_mask"], use_cache=False).logits
             dg = base_model.generate(
                 input_ids=b["s_gen_ids"], attention_mask=b["s_gen_mask"],
-                max_new_tokens=32, do_sample=False,
+                max_new_tokens=16, do_sample=False,
                 pad_token_id=tokenizer.pad_token_id, eos_token_id=tokenizer.eos_token_id,
             )
         with ctrl.read_context(
@@ -957,7 +961,7 @@ def eval_joint_softmax_rung_a(
             sl = base_model(input_ids=b["s_ids"], attention_mask=b["s_mask"], use_cache=False).logits
             sg = base_model.generate(
                 input_ids=b["s_gen_ids"], attention_mask=b["s_gen_mask"],
-                max_new_tokens=32, do_sample=False,
+                max_new_tokens=16, do_sample=False,
                 pad_token_id=tokenizer.pad_token_id, eos_token_id=tokenizer.eos_token_id,
             )
         md = compute_sliced_metrics(dl, b["s_lbl"])
@@ -999,100 +1003,123 @@ def _build_matrix_mem_batch(
     favor_W: Optional[torch.Tensor] = None,
     favor_gamma: float = 6.0,
 ) -> dict[int, Any]:
-    """Build per-(layer, kv_head) centered matrix memory ONLY on active layers."""
+    """Build per-(layer, kv_head) centered matrix memory vectorized across active layers."""
     n_l, h_kv, d = ctrl.num_layers, ctrl.num_kv_heads, ctrl.head_dim
     bsz = chunk_encs[0]["mask"].shape[0]
     device = chunk_encs[0]["mask"].device
     d_feat = favor_W.shape[2] if (rule == "favor" and favor_W is not None) else d
     budget_cap = float(d) * 0.5  # Sigma beta <= D/2 per head
 
-    mem_by_layer: dict[int, Any] = {}
-    for l in range(n_l):
-        if l not in active_layers:
-            mem_by_layer[l] = None
-            continue
-        if rule == "favor":
-            M = torch.zeros((bsz, h_kv, d, d_feat), device=device, dtype=torch.float32)
-            z = torch.zeros((bsz, h_kv, d_feat), device=device, dtype=torch.float32)
-            W_l = favor_W[l]
-        else:
-            M = torch.zeros((bsz, h_kv, d, d), device=device, dtype=torch.float32)
-            P = (
-                torch.eye(d, device=device, dtype=torch.float32).view(1, 1, d, d).expand(bsz, h_kv, d, d).clone()
-                / rls_lambda
-                if rule in {"rls", "conflict_rls"}
-                else None
-            )
-            cum_beta = torch.zeros((bsz, h_kv), device=device, dtype=torch.float32)
+    act_list = sorted(active_layers)
+    l_act = len(act_list)
+    mem_by_layer: dict[int, Any] = {l: None for l in range(n_l)}
+    if l_act == 0:
+        return mem_by_layer
 
+    if rule == "favor":
+        assert favor_W is not None
+        M = torch.zeros((l_act, bsz, h_kv, d, d_feat), device=device, dtype=torch.float32)
+        z = torch.zeros((l_act, bsz, h_kv, d_feat), device=device, dtype=torch.float32)
+        W_act = favor_W[act_list]  # [L_act, H_kv, D, d]
+        mu_k_act = mu_k[act_list].view(l_act, 1, h_kv, 1, d)
+        mu_v_act = mu_v[act_list].view(l_act, 1, h_kv, 1, d)
         for enc in chunk_encs:
-            k_c = enc["k_pre"][l].float() - mu_k[l].view(1, h_kv, 1, d)
-            v_c = enc["v"][l].float() - mu_v[l].view(1, h_kv, 1, d)
-            k_u = F.normalize(k_c, dim=-1, eps=1e-6)
-            mask = enc["mask"] > 0  # [B, T]
+            k_stack = torch.stack([enc["k_pre"][l].float() for l in act_list], dim=0) - mu_k_act
+            v_stack = torch.stack([enc["v"][l].float() for l in act_list], dim=0) - mu_v_act
+            k_u = F.normalize(k_stack, dim=-1, eps=1e-6)
+            mask = enc["mask"] > 0
             surp = enc["surprisal"]
-            t_len = k_u.shape[2]
+            t_len = k_u.shape[3]
+            if surp_threshold is not None and surp is not None:
+                wm = (mask & (surp >= surp_threshold)).to(torch.float32)
+            else:
+                wm = mask.to(torch.float32)
+            proj = torch.einsum("lbhtd,lhkd->lbhtk", k_u, W_act) * math.sqrt(favor_gamma)
+            phi_k = (torch.exp(proj - 0.5 * favor_gamma) / math.sqrt(float(d_feat))) * wm.view(1, bsz, 1, t_len, 1)
+            M = M + torch.matmul(v_stack.transpose(-1, -2), phi_k)
+            z = z + phi_k.sum(dim=3)
+        for idx_l, l in enumerate(act_list):
+            mem_by_layer[l] = (M[idx_l], z[idx_l])
+        return mem_by_layer
 
-            if rule == "favor":
-                assert favor_W is not None
-                # Write top-surprisal or gated tokens into M, z
-                if surp_threshold is not None and surp is not None:
-                    wm = (mask & (surp >= surp_threshold)).to(torch.float32)
-                else:
-                    wm = mask.to(torch.float32)
-                proj = torch.einsum("bhtd,hkd->bhtk", k_u, W_l) * math.sqrt(favor_gamma)
-                phi_k = (torch.exp(proj - 0.5 * favor_gamma) / math.sqrt(float(d_feat))) * wm.view(bsz, 1, t_len, 1)
-                M = M + torch.matmul(v_c.transpose(-1, -2), phi_k)  # [B, H_kv, d, D]
-                z = z + phi_k.sum(dim=2)  # [B, H_kv, D]
+    mu_k_act = mu_k[act_list].view(l_act, 1, h_kv, 1, d)
+    mu_v_act = mu_v[act_list].view(l_act, 1, h_kv, 1, d)
+    M = torch.zeros((l_act, bsz, h_kv, d, d), device=device, dtype=torch.float32)
+
+    if rule == "hebbian":
+        for enc in chunk_encs:
+            k_stack = torch.stack([enc["k_pre"][l].float() for l in act_list], dim=0) - mu_k_act
+            v_stack = torch.stack([enc["v"][l].float() for l in act_list], dim=0) - mu_v_act
+            k_u = F.normalize(k_stack, dim=-1, eps=1e-6)
+            t_len = k_u.shape[3]
+            wm = (enc["mask"] > 0).to(torch.float32).view(1, bsz, 1, t_len, 1)
+            M = M + torch.matmul((v_stack * wm).transpose(-1, -2), k_u * wm)
+        for idx_l, l in enumerate(act_list):
+            mem_by_layer[l] = M[idx_l]
+        return mem_by_layer
+
+    # Sequential rules vectorized across [L_act, B, H_kv, d, d]
+    P = (
+        torch.eye(d, device=device, dtype=torch.float32)
+        .view(1, 1, 1, d, d)
+        .expand(l_act, bsz, h_kv, d, d)
+        .clone()
+        / rls_lambda
+        if rule in {"rls", "conflict_rls"}
+        else None
+    )
+    cum_beta = torch.zeros((bsz, h_kv), device=device, dtype=torch.float32)
+
+    for enc in chunk_encs:
+        k_stack = torch.stack([enc["k_pre"][l].float() for l in act_list], dim=0) - mu_k_act
+        v_stack = torch.stack([enc["v"][l].float() for l in act_list], dim=0) - mu_v_act
+        k_u = F.normalize(k_stack, dim=-1, eps=1e-6)  # [L_act, B, H_kv, T, d]
+        mask = enc["mask"] > 0
+        surp = enc["surprisal"]
+        t_len = k_u.shape[3]
+
+        for t in range(t_len):
+            valid_t = mask[:, t]
+            if not valid_t.any():
                 continue
-
-            if rule == "hebbian":
-                wm = mask.to(torch.float32).view(bsz, 1, t_len, 1)
-                M = M + torch.matmul((v_c * wm).transpose(-1, -2), k_u * wm)
-                continue
-
-            # Sequential rules: delta | rls | conflict_rls
-            for t in range(t_len):
-                valid_t = mask[:, t]
-                if not valid_t.any():
+            if surp_threshold is not None and surp is not None:
+                gate_t = torch.sigmoid((surp[:, t] - surp_threshold) * 1.5) * valid_t.to(torch.float32)
+                rem = (budget_cap - cum_beta).clamp_min(0.0)
+                beta_t = torch.minimum(beta * gate_t.view(bsz, 1).expand(bsz, h_kv), rem)
+                if not (beta_t > 0.02).any():
                     continue
-                if surp_threshold is not None and surp is not None:
-                    # Continuous/hard gate with session budget Sigma beta <= D/2
-                    gate_t = torch.sigmoid((surp[:, t] - surp_threshold) * 1.5) * valid_t.to(torch.float32)
-                    rem = (budget_cap - cum_beta).clamp_min(0.0)
-                    beta_t = torch.minimum(beta * gate_t.view(bsz, 1).expand(bsz, h_kv), rem)
-                    active_t = (beta_t > 0.02).any()
-                    if not active_t:
-                        continue
-                    cum_beta = cum_beta + beta_t
+                cum_beta = cum_beta + beta_t
+            else:
+                beta_t = (beta * valid_t.to(torch.float32)).view(bsz, 1).expand(bsz, h_kv)
+
+            phi = k_u[:, :, :, t, :]  # [L_act, B, H_kv, d]
+            vt = v_stack[:, :, :, t, :]  # [L_act, B, H_kv, d]
+            y_hat = torch.einsum("lbhvd,lbhd->lbhv", M, phi)
+            err = vt - y_hat
+
+            if rule == "delta":
+                b_exp = beta_t.view(1, bsz, h_kv, 1, 1)
+                M = M + b_exp * torch.einsum("lbhv,lbhd->lbhvd", err, phi)
+            else:
+                assert P is not None
+                P_phi = torch.einsum("lbhde,lbhe->lbhd", P, phi)
+                s_val = (phi * P_phi).sum(dim=-1)  # [L_act, B, H_kv]
+                inv_b = 1.0 / beta_t.clamp_min(1e-4).view(1, bsz, h_kv)
+                g_rls = P_phi / (inv_b + s_val).unsqueeze(-1)
+                active_e = (beta_t > 1e-4).to(torch.float32).view(1, bsz, h_kv, 1)
+                if rule == "rls":
+                    upd_dir = g_rls * active_e
                 else:
-                    beta_t = (beta * valid_t.to(torch.float32)).view(bsz, 1).expand(bsz, h_kv)
+                    cos_pos = F.cosine_similarity(y_hat, vt, dim=-1).clamp_min(0.0)
+                    norm_ratio = (y_hat.norm(dim=-1) / vt.norm(dim=-1).clamp_min(1e-6)).clamp_max(1.0)
+                    eta = ((1.0 - rls_lambda * s_val).clamp(0.0, 1.0)) * (1.0 - cos_pos) * norm_ratio
+                    eta = eta.unsqueeze(-1)
+                    upd_dir = ((1.0 - eta) * g_rls + eta * phi) * active_e
+                M = M + torch.einsum("lbhv,lbhd->lbhvd", err, upd_dir)
+                P = P - torch.einsum("lbhd,lbhe->lbhde", g_rls, P_phi) * active_e.unsqueeze(-1)
 
-                phi = k_u[:, :, t, :]  # [B, H_kv, d]
-                vt = v_c[:, :, t, :]   # [B, H_kv, d]
-                y_hat = torch.einsum("bhvd,bhd->bhv", M, phi)
-                err = vt - y_hat
-
-                if rule == "delta":
-                    M = M + beta_t.unsqueeze(-1).unsqueeze(-1) * torch.einsum("bhv,bhd->bhvd", err, phi)
-                else:
-                    assert P is not None
-                    P_phi = torch.einsum("bhde,bhe->bhd", P, phi)  # [B, H_kv, d]
-                    s_val = (phi * P_phi).sum(dim=-1)  # [B, H_kv]
-                    inv_b = 1.0 / beta_t.clamp_min(1e-4)
-                    g_rls = P_phi / (inv_b + s_val).unsqueeze(-1)
-                    if rule == "rls":
-                        upd_dir = g_rls * (beta_t > 1e-4).to(torch.float32).unsqueeze(-1)
-                    else:
-                        cos_pos = F.cosine_similarity(y_hat, vt, dim=-1).clamp_min(0.0)
-                        norm_ratio = (y_hat.norm(dim=-1) / vt.norm(dim=-1).clamp_min(1e-6)).clamp_max(1.0)
-                        eta = ((1.0 - rls_lambda * s_val).clamp(0.0, 1.0)) * (1.0 - cos_pos) * norm_ratio
-                        eta = eta.unsqueeze(-1)
-                        upd_dir = ((1.0 - eta) * g_rls + eta * phi) * (beta_t > 1e-4).to(torch.float32).unsqueeze(-1)
-                    M = M + torch.einsum("bhv,bhd->bhvd", err, upd_dir)
-                    P = P - torch.einsum("bhd,bhe->bhde", g_rls, P_phi) * (beta_t > 1e-4).to(torch.float32).unsqueeze(-1).unsqueeze(-1)
-
-        mem_by_layer[l] = (M, z) if rule == "favor" else M
+    for idx_l, l in enumerate(act_list):
+        mem_by_layer[l] = M[idx_l]
     return mem_by_layer
 
 
@@ -1274,7 +1301,7 @@ def eval_matrix_rule_n1_and_n4(
         ):
             dg = base_model.generate(
                 input_ids=b["s_gen_ids"], attention_mask=b["s_gen_mask"],
-                max_new_tokens=32, do_sample=False,
+                max_new_tokens=16, do_sample=False,
                 pad_token_id=tokenizer.pad_token_id, eos_token_id=tokenizer.eos_token_id,
             )
         with ctrl.read_context(
@@ -1284,7 +1311,7 @@ def eval_matrix_rule_n1_and_n4(
         ):
             sg = base_model.generate(
                 input_ids=b["s_gen_ids"], attention_mask=b["s_gen_mask"],
-                max_new_tokens=32, do_sample=False,
+                max_new_tokens=16, do_sample=False,
                 pad_token_id=tokenizer.pad_token_id, eos_token_id=tokenizer.eos_token_id,
             )
         for i, alts in enumerate(b["alt_answers"]):
