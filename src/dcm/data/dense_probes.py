@@ -508,6 +508,8 @@ def sample_synthetic_n1_episode(
     split: str,
     rng: random.Random,
     probes_per_para: int = 6,
+    facts_per_chunk: int = 4,
+    distractor_count: int = 2,
 ) -> MultiChunkEpisode:
     """Sample a split-disjoint single-chunk synthetic KV copy episode."""
     if split not in SPLIT_POOLS:
@@ -515,9 +517,9 @@ def sample_synthetic_n1_episode(
     grp = _build_easy_chunk_group(
         rng=rng,
         pool=SPLIT_POOLS[split],
-        facts_per_chunk=4,
+        facts_per_chunk=facts_per_chunk,
         questions_per_chunk=probes_per_para,
-        distractor_count=2,
+        distractor_count=distractor_count,
     )
     sys_prompt = EXTRACTIVE_SYSTEM_PROMPTS[0]
     qas = [

@@ -1,0 +1,71 @@
+model:
+  model_name: "Qwen/Qwen3-0.6B"
+  dtype: "bfloat16"
+  enable_thinking: false
+
+lora:
+  target_modules:
+    - "self_attn.v_proj"
+    - "mlp.up_proj"
+  layer_indices: null
+  static_rank: 0
+  static_alpha: 0.0
+  dynamic_rank: 16
+  dynamic_alpha: 32.0
+  dynamic_mode: "dynamic_ab"
+
+writer:
+  writer_type: "direct_kv"
+  recurrence_mode: "legacy"
+  writer_dim: 512
+  num_heads: 8
+  num_layers: 2
+  dropout: 0.0
+  a_init_scale: 0.02
+  b_init_scale: 0.001
+  pos_prior_init_scale: 8.0
+  val_skip_init: 0.01
+  val_span_conv_kernel: 5
+  bidir_chunk_layers: 2
+  whitened_keys: true
+  key_ridge_init: 0.1
+  key_ridge_floor: 0.02
+  use_input_layernorm: true
+  key_scale_init: 2.0
+  per_layer_film: true
+  learnable_router_temp: true
+  router_temp_init: 1.5
+  decoupled_key_router: false
+  max_memory_norm: 6.0
+  attn_diversity_weight: 0.0
+
+data:
+  max_chunk_words: 160
+  max_chunk_tokens: 256
+  max_query_tokens: 224
+  max_teacher_tokens: 512
+  cf_swap_prob: 0.50
+  probes_per_para: 6
+  val_squad_n1_samples: 32
+  val_cf_samples: 32
+  seed: 42
+
+train:
+  output_dir: "runs/phase4_direct_kv_r16_s1"
+  init_from: null
+  batch_size: 2
+  grad_accum_steps: 4
+  student_grad_checkpointing: false
+  lr: 0.0005
+  weight_decay: 0.01
+  warmup_steps: 50
+  max_steps: 2500
+  eval_every: 200
+  log_every: 25
+  grad_clip: 1.0
+  lambda_kd: 1.0
+  lambda_lm: 1.0
+  kd_temperature: 1.0
+  kd_top_k: 64
+  max_new_tokens: 24
+  seed: 42

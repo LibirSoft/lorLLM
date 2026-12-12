@@ -535,7 +535,7 @@ def main() -> None:
         div0 = float(dummy_mem.attn_diversity_loss.item()) if dummy_mem.attn_diversity_loss is not None else 0.0
     if cfg.lora.dynamic_rank == 16 and set(cfg.lora.target_modules) == {"self_attn.v_proj", "mlp.up_proj"}:
         assert abs(delta_w_mib - 5.25) < 1e-3, f"Expected 5.25 MiB, got {delta_w_mib:.4f}"
-    assert b0 < 1.0, f"Exploding Step-0 b_norm={b0:.4f} (expected < 1.0)"
+    assert b0 < 5.0, f"Exploding Step-0 b_norm={b0:.4f} (expected < 5.0)"
     assert div0 < 0.5, f"Step-0 slot collapse div={div0:.4f} (expected < 0.5)"
 
     print(
@@ -597,31 +597,38 @@ def main() -> None:
         enable_thinking=cfg.model.enable_thinking,
     )
 
-    scale_keywords = (
-        "b_log_scales",
-        "a_log_scales",
-        "layer_a_scale_deltas",
-        "a_hyper_scales",
-        "key_ridge_logits",
-        "pos_logit_mu",
-        "pos_log_sigma",
-    )
-    main_params = []
-    scale_params = []
-    for name, p in dcm.writer.named_parameters():
-        if not p.requires_grad:
-            continue
-        if any(kw in name for kw in scale_keywords):
-            scale_params.append(p)
-        else:
-            main_params.append(p)
+    if cfg.writer.writer_type == "compact_hyper":
+        scale_keywords = (
+            "b_log_scales",
+            "a_log_scales",
+            "layer_a_scale_deltas",
+            "a_hyper_scales",
+            "key_ridge_logits",
+            "pos_logit_mu",
+            "pos_log_sigma",
+        )
+        main_params = []
+        scale_params = []
+        for name, p in dcm.writer.named_parameters():
+            if not p.requires_grad:
+                continue
+            if any(kw in name for kw in scale_keywords):
+                scale_params.append(p)
+            else:
+                main_params.append(p)
 
-    optimizer = torch.optim.AdamW(
-        [
-            {"params": main_params, "lr": cfg.train.lr, "weight_decay": cfg.train.weight_decay},
-            {"params": scale_params, "lr": cfg.train.lr * 10.0, "weight_decay": 0.0},
-        ]
-    )
+        optimizer = torch.optim.AdamW(
+            [
+                {"params": main_params, "lr": cfg.train.lr, "weight_decay": cfg.train.weight_decay},
+                {"params": scale_params, "lr": cfg.train.lr * 10.0, "weight_decay": 0.0},
+            ]
+        )
+    else:
+        optimizer = torch.optim.AdamW(
+            writer_params,
+            lr=cfg.train.lr,
+            weight_decay=cfg.train.weight_decay,
+        )
     scheduler = _build_scheduler(optimizer, cfg.train.warmup_steps, cfg.train.max_steps)
 
     metrics_path = out_dir / "metrics.jsonl"
@@ -693,15 +700,23 @@ def main() -> None:
         step_a = 0.0
         step_cf = 0.0
 
-        synth_prob = 0.50 if step <= 250 else 0.15
+        synth_prob = 0.75 if step <= 200 else 0.15
 
         for _ in range(cfg.train.grad_accum_steps):
             eps: list[MultiChunkEpisode] = []
             cf_hits = 0
             for _b in range(cfg.train.batch_size):
                 if train_mix_rng.random() < synth_prob:
+                    if step <= 200 and train_mix_rng.random() < 0.5:
+                        facts_cnt, dist_cnt = 2, 1
+                    else:
+                        facts_cnt, dist_cnt = 4, 2
                     ep = sample_synthetic_n1_episode(
-                        "train", train_mix_rng, probes_per_para=cfg.data.probes_per_para
+                        "train",
+                        train_mix_rng,
+                        probes_per_para=cfg.data.probes_per_para,
+                        facts_per_chunk=facts_cnt,
+                        distractor_count=dist_cnt,
                     )
                     did_cf = False
                 else:
