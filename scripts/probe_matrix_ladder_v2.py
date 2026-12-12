@@ -22,7 +22,10 @@ from typing import Any, Optional
 import torch
 import torch.nn.functional as F
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
-from transformers.models.qwen3.modeling_qwen3 import repeat_kv
+from transformers.models.qwen3.modeling_qwen3 import (
+    eager_attention_forward,
+    repeat_kv,
+)
 
 try:
     from transformers.masking_utils import ALL_MASK_ATTENTION_FUNCTIONS
@@ -286,8 +289,9 @@ class LadderAttentionController:
                 ctrl.cap_v[l_idx] = value.detach()
 
             if ctrl.read_mode == "off" or l_idx not in ctrl.mem_state:
-                eager_fn = ALL_ATTENTION_FUNCTIONS["eager"]
-                return eager_fn(module, query, key, value, attention_mask, scaling=scaling, dropout=dropout, **kwargs)
+                return eager_attention_forward(
+                    module, query, key, value, attention_mask, scaling=scaling, dropout=dropout, **kwargs
+                )
 
             bsz_q, h_q, t_q, d = query.shape
             h_kv = ctrl.num_kv_heads
