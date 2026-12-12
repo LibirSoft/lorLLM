@@ -60,7 +60,7 @@ train:
   lr: 0.0005
   weight_decay: 0.01
   warmup_steps: 50
-  max_steps: 800
+  max_steps: 1200
   eval_every: 200
   log_every: 25
   grad_clip: 1.0

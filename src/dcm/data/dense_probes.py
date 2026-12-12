@@ -13,7 +13,12 @@ from dcm.data.natural_episodes import (
     normalize_squad_answer,
     window_paragraph_around_span,
 )
-from dcm.data.synthetic import SPLIT_POOLS, _build_easy_chunk_group
+from dcm.data.synthetic import (
+    SPLIT_POOLS,
+    _build_easy_chunk_group,
+    _interleave_sentences,
+    _make_distractors,
+)
 
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
 _NUMBER_YEAR_RE = re.compile(
@@ -540,3 +545,153 @@ def sample_synthetic_n1_episode(
         final_qas=qas,
         source=f"synth_{split}",
     )
+
+
+def sample_open_vocab_copy_episode(
+    rng: random.Random,
+    text_cands: list[tuple[str, str]],
+    digit_cands: list[tuple[str, str]],
+    probes_per_para: int = 4,
+    facts_per_chunk: int = 2,
+    distractor_count: int = 1,
+) -> MultiChunkEpisode:
+    """Build open-vocabulary factual records pairing train names with arbitrary SQuAD train spans."""
+    pool_names = SPLIT_POOLS["train"]["names"]
+    num_people = max(1, min(facts_per_chunk, len(pool_names)))
+    chosen_names = rng.sample(pool_names, k=num_people)
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ"
+
+    fact_sentences: list[str] = []
+    candidate_qas: list[tuple[str, str, str]] = []
+    used_spans: set[str] = set()
+
+    def _pick_span(prefer_digit: bool = False) -> str:
+        cands = digit_cands if (prefer_digit and digit_cands) else text_cands
+        if not cands:
+            cands = text_cands or digit_cands
+        for _ in range(30):
+            _, ans = rng.choice(cands)
+            ans_c = ans.strip()
+            if ans_c.lower() not in used_spans and len(ans_c) >= 2:
+                used_spans.add(ans_c.lower())
+                return ans_c
+        return rng.choice(cands)[1].strip()
+
+    for name in chosen_names:
+        topic = _pick_span(prefer_digit=False)
+        loc = _pick_span(prefer_digit=False)
+        code = f"{rng.choice(alphabet)}{rng.choice(alphabet)}-{rng.randint(100, 999)}"
+        if digit_cands and rng.random() < 0.35:
+            code = _pick_span(prefer_digit=True)
+        fact_sentences.append(
+            f"{name} works on {topic}, is based in {loc}, and uses code {code}."
+        )
+        candidate_qas.append((f"What does {name} work on?", topic, "open_vocab"))
+        candidate_qas.append((f"Where is {name} based?", loc, "open_vocab"))
+        candidate_qas.append((f"What code does {name} use?", code, "open_vocab"))
+
+    chunk_text = _interleave_sentences(
+        rng, fact_sentences, _make_distractors(rng, distractor_count)
+    )
+    rng.shuffle(candidate_qas)
+    if probes_per_para <= len(candidate_qas):
+        selected = candidate_qas[:probes_per_para]
+    else:
+        selected = [candidate_qas[i % len(candidate_qas)] for i in range(probes_per_para)]
+
+    sys_prompt = EXTRACTIVE_SYSTEM_PROMPTS[0]
+    qas = [
+        EpisodeQA(
+            question=q,
+            answer=a,
+            task_type=t_type,
+            source_chunk=0,
+            eval_chunk=1,
+            system_prompt=sys_prompt,
+            use_qa_header=True,
+        )
+        for q, a, t_type in selected
+    ]
+    return MultiChunkEpisode(
+        chunks=[chunk_text],
+        intermediate_qas=[],
+        final_qas=qas,
+        source="open_vocab_train",
+    )
+
+
+def build_invented_eval_episodes() -> list[MultiChunkEpisode]:
+    """Return 4 zero-pretraining-prior invented passages (12 QAs) for X-ray tracking."""
+    sys_qa = EXTRACTIVE_SYSTEM_PROMPTS[0]
+    specs = [
+        (
+            "Karpex-9V Engine Specification: The Karpex-9V modular hybrid engine is manufactured "
+            "exclusively in the coastal town of Brevik by Nordvane Motors. Under full bench testing, "
+            "it delivers a peak torque rating of 642 Nm while cruising cleanly at 2,100 RPM. "
+            "Engineers formulated a synthetic dielectric fluid called Zeltron-4 as its closed-loop "
+            "coolant to prevent thermal drift during sustained desert endurance runs.",
+            [
+                ("Where is the Karpex-9V engine manufactured?", "Brevik"),
+                ("What is the peak torque rating of the Karpex-9V engine?", "642 Nm"),
+                ("Which coolant does the Karpex-9V engine use?", "Zeltron-4"),
+            ],
+        ),
+        (
+            "Veltro Robotics Corporate Brief: Veltro Robotics was founded in 2029 by systems "
+            "architect Marek Solin after leaving maritime automation research. The company moved "
+            "its engineering headquarters to the mountain city of Kastoria to test cold-weather "
+            "actuators. Its flagship inspection robot, named Orbis-7, autonomously maps flooded "
+            "copper mines without external GPS beacons.",
+            [
+                ("Who founded Veltro Robotics?", "Marek Solin"),
+                ("In what year was Veltro Robotics founded?", "2029"),
+                ("What is Veltro Robotics' flagship inspection robot called?", "Orbis-7"),
+            ],
+        ),
+        (
+            "Field Profile — Yusa Demir: Yusa Demir works as a turbine acoustician in the Arctic "
+            "port city of Troms, calibrating offshore wind blades against ice vibration. On snowy "
+            "commutes along the fjord highway, he drives a copper hatchback fitted with heated "
+            "ceramic wipers. During night shifts at the monitoring station, his favorite tea is "
+            "bergamot oolong brewed in a steel thermos.",
+            [
+                ("What is Yusa Demir's profession?", "turbine acoustician"),
+                ("In which city does Yusa Demir work?", "Troms"),
+                ("What is Yusa Demir's favorite tea?", "bergamot oolong"),
+            ],
+        ),
+        (
+            "Orbital Telemetry Log — Kora-14: The Kora-14 atmospheric probe launched cleanly "
+            "from Sable Atoll using a two-stage methane booster. Its sealed magnetometer module "
+            "gives the spacecraft a total payload mass of 418 kg. Mission controllers locked the "
+            "craft into a stable polar reconnaissance track with an orbit period of 19 hours.",
+            [
+                ("Where did the Kora-14 probe launch from?", "Sable Atoll"),
+                ("What is the payload mass of the Kora-14 probe?", "418 kg"),
+                ("What is the orbit period of Kora-14?", "19 hours"),
+            ],
+        ),
+    ]
+    episodes: list[MultiChunkEpisode] = []
+    for chunk, qas in specs:
+        ep_qas = [
+            EpisodeQA(
+                question=q,
+                answer=a,
+                task_type="invented",
+                source_chunk=0,
+                eval_chunk=1,
+                system_prompt=sys_qa,
+                use_qa_header=True,
+            )
+            for q, a in qas
+        ]
+        episodes.append(
+            MultiChunkEpisode(
+                chunks=[chunk],
+                intermediate_qas=[],
+                final_qas=ep_qas,
+                source="invented",
+            )
+        )
+    return episodes

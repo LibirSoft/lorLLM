@@ -16,8 +16,10 @@ import torch.nn.functional as F
 from dcm.config import load_config, save_config
 from dcm.data.dense_probes import (
     OnlineSquadDenseSampler,
+    build_invented_eval_episodes,
     build_unique_squad_episodes,
     build_val_cf_probes,
+    sample_open_vocab_copy_episode,
     sample_synthetic_n1_episode,
 )
 from dcm.data.multi_chunk import DCMMultiChunkCollator, EpisodeQA, MultiChunkEpisode
@@ -335,6 +337,7 @@ def evaluate_unseen_val(
     val_episodes: list[MultiChunkEpisode],
     cf_probes: list[dict[str, Any]],
     synth_episodes: list[MultiChunkEpisode],
+    invented_episodes: list[MultiChunkEpisode],
     max_chunk_tokens: int,
     max_new_tokens: int,
     device: torch.device,
@@ -471,6 +474,32 @@ def evaluate_unseen_val(
     synth_dcm_agg = _aggregate(synth_dcm_stats)
     synth_swp_agg = _aggregate(synth_swp_stats)
 
+    # Suite 4: Zero-pretraining-prior invented passages (4 passages, 12 QAs)
+    inv_mems: list[DynamicMemoryState] = []
+    for start in range(0, len(invented_episodes), 8):
+        sub_chunks = [ep.chunks[0] for ep in invented_episodes[start : start + 8]]
+        seqs = [tokenizer.encode(c, add_special_tokens=False)[:max_chunk_tokens] for c in sub_chunks]
+        c_ids, c_mask = _pad_sequences(seqs, pad_id, left_pad=False)
+        mem_batch = dcm.write_memory(c_ids.to(device), c_mask.to(device), prev_memory=None)
+        for b in range(len(sub_chunks)):
+            inv_mems.append(_slice_single_memory(mem_batch, b))
+
+    inv_dcm_stats: list[dict[str, Any]] = []
+    inv_swp_stats: list[dict[str, Any]] = []
+    n_inv = len(invented_episodes)
+    for i, ep in enumerate(invented_episodes):
+        items = [(None, qa) for qa in ep.final_qas]
+        inv_dcm_stats.append(
+            _eval_qa_with_memory(dcm, tokenizer, items, inv_mems[i], device, max_new_tokens=max_new_tokens)
+        )
+        inv_swp_stats.append(
+            _eval_qa_with_memory(
+                dcm, tokenizer, items, inv_mems[(i + 1) % n_inv], device, max_new_tokens=max_new_tokens
+            )
+        )
+    inv_dcm_agg = _aggregate(inv_dcm_stats)
+    inv_swp_agg = _aggregate(inv_swp_stats)
+
     report = {
         "teacher": cached_baselines["teacher"],
         "empty": empty_agg,
@@ -485,6 +514,10 @@ def evaluate_unseen_val(
             "dcm": synth_dcm_agg,
             "swapped": synth_swp_agg,
             "delta_em_pp": synth_dcm_agg["em"] - synth_swp_agg["em"],
+        },
+        "invented": {
+            "dcm": inv_dcm_agg,
+            "swapped": inv_swp_agg,
         },
         "cf": {
             "empty_orig_nll": cached_baselines["cf_empty_orig_nll"],
@@ -588,11 +621,13 @@ def main() -> None:
         sample_synthetic_n1_episode("val", synth_val_rng, probes_per_para=4)
         for _ in range(16)
     ]
+    invented_val_episodes = build_invented_eval_episodes()
     total_val_qas = sum(len(ep.final_qas) for ep in val_episodes)
     print(
         f"[Data] Train unique paras={len(sampler.paras)} (zero title overlap with val={len(val_titles)}) | "
         f"Val N=1={len(val_episodes)} paras ({total_val_qas} QAs), Val CF={len(val_cf_probes)}, "
-        f"Val Synth={len(synth_val_episodes)} eps ({sum(len(e.final_qas) for e in synth_val_episodes)} QAs)",
+        f"Val Synth={len(synth_val_episodes)} eps ({sum(len(e.final_qas) for e in synth_val_episodes)} QAs), "
+        f"Val Inv={len(invented_val_episodes)} eps ({sum(len(e.final_qas) for e in invented_val_episodes)} QAs)",
         flush=True,
     )
 
@@ -652,6 +687,7 @@ def main() -> None:
             val_episodes=val_episodes,
             cf_probes=val_cf_probes,
             synth_episodes=synth_val_episodes,
+            invented_episodes=invented_val_episodes,
             max_chunk_tokens=cfg.data.max_chunk_tokens,
             max_new_tokens=cfg.train.max_new_tokens,
             device=device,
@@ -663,6 +699,7 @@ def main() -> None:
         s_rec = rep["swapped"]
         cf_rec = rep["cf"]
         syn_rec = rep["synthetic"]
+        inv_rec = rep["invented"]
         print(
             f"[EVAL step={step_idx}] ({time.time() - t_eval:.1f}s) | "
             f"Teacher F1={t_rec['f1']:.1f}% | Empty F1={e_rec['f1']:.1f}% | "
@@ -670,6 +707,7 @@ def main() -> None:
             f"Swp F1={s_rec['f1']:.1f}% all={s_rec['nll_all']:.3f} | "
             f"DCM-Swp={rep['delta_f1_pp']:+.1f}pp (top1_x={rep['tok0_top1_ratio']:.2f}x) | "
             f"Synth EM={syn_rec['dcm']['em']:.1f}% (Swp={syn_rec['swapped']['em']:.1f}%) | "
+            f"Inv F1={inv_rec['dcm']['f1']:.1f}% (Swp={inv_rec['swapped']['f1']:.1f}%) | "
             f"CF P(new>old)={cf_rec['p_new_gt_old_all']:.1f}% F1_cf={cf_rec['f1_cf']:.1f}% F1_orig={cf_rec['f1_orig']:.1f}%",
             flush=True,
         )
@@ -729,13 +767,23 @@ def main() -> None:
                             facts_cnt, dist_cnt = 4, 2
                     else:
                         facts_cnt, dist_cnt = 4, 2
-                    ep = sample_synthetic_n1_episode(
-                        "train",
-                        train_mix_rng,
-                        probes_per_para=cfg.data.probes_per_para,
-                        facts_per_chunk=facts_cnt,
-                        distractor_count=dist_cnt,
-                    )
+                    if train_mix_rng.random() < 0.5:
+                        ep = sample_synthetic_n1_episode(
+                            "train",
+                            train_mix_rng,
+                            probes_per_para=cfg.data.probes_per_para,
+                            facts_per_chunk=facts_cnt,
+                            distractor_count=dist_cnt,
+                        )
+                    else:
+                        ep = sample_open_vocab_copy_episode(
+                            train_mix_rng,
+                            sampler.text_cands,
+                            sampler.digit_cands,
+                            probes_per_para=cfg.data.probes_per_para,
+                            facts_per_chunk=facts_cnt,
+                            distractor_count=dist_cnt,
+                        )
                     did_cf = False
                 else:
                     ep, did_cf = sampler.sample_episode()
@@ -839,11 +887,18 @@ def main() -> None:
             rep = run_and_log_eval(step)
             if (
                 cfg.data.synthetic_ratio >= 0.99
-                and rep["synthetic"]["dcm"]["em"] >= 75.0
                 and rep["synthetic"]["swapped"]["em"] < 5.0
+                and (
+                    rep["synthetic"]["dcm"]["em"] >= 75.0
+                    or (
+                        step >= 400
+                        and rep["synthetic"]["dcm"]["em"] >= 70.0
+                        and rep["invented"]["dcm"]["f1"] >= 35.0
+                    )
+                )
             ):
                 print(
-                    "[EarlyStop] Copy circuit ignited (Synth EM >= 75%, Swp < 5%). Stopping Stage 1A cleanly.",
+                    "[EarlyStop] Copy circuit ignited (Synth EM >= 75% or Synth >= 70% + Inv F1 >= 35%, Swp < 5%). Stopping Stage 1A cleanly.",
                     flush=True,
                 )
                 break
