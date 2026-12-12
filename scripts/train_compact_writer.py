@@ -557,8 +557,29 @@ def main() -> None:
         enable_thinking=cfg.model.enable_thinking,
     )
 
+    scale_keywords = (
+        "b_log_scales",
+        "a_log_scales",
+        "layer_a_scale_deltas",
+        "a_direct_scales",
+        "pos_logit_mu",
+        "pos_log_sigma",
+    )
+    main_params = []
+    scale_params = []
+    for name, p in dcm.writer.named_parameters():
+        if not p.requires_grad:
+            continue
+        if any(kw in name for kw in scale_keywords):
+            scale_params.append(p)
+        else:
+            main_params.append(p)
+
     optimizer = torch.optim.AdamW(
-        writer_params, lr=cfg.train.lr, weight_decay=cfg.train.weight_decay
+        [
+            {"params": main_params, "lr": cfg.train.lr, "weight_decay": cfg.train.weight_decay},
+            {"params": scale_params, "lr": cfg.train.lr * 10.0, "weight_decay": 0.0},
+        ]
     )
     scheduler = _build_scheduler(optimizer, cfg.train.warmup_steps, cfg.train.max_steps)
 

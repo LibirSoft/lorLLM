@@ -197,8 +197,7 @@ class CompactHyperMemoryWriter(nn.Module):
         self.val_last_projs = nn.ModuleDict()
         self.val_layer_projs = nn.ModuleDict()
         self.b_film_gamma = nn.ParameterDict()
-        self.b_film_beta = nn.ParameterDict()
-        self.b_slot_scales = nn.ParameterDict()
+        self.b_log_scales = nn.ParameterDict()
 
         for (sfx, in_feat, out_feat), indices in grouped_indices.items():
             head_key = _sanitize_key(f"{sfx}__{in_feat}x{out_feat}")
@@ -220,29 +219,23 @@ class CompactHyperMemoryWriter(nn.Module):
                 torch.zeros(1, num_grp, 1, 1, dtype=torch.float32)
             )
 
-            b_proj = nn.Linear(self.writer_dim, out_feat)
+            b_proj = nn.Linear(self.writer_dim, out_feat, bias=False)
             nn.init.normal_(b_proj.weight, std=writer_cfg.b_init_scale)
-            nn.init.zeros_(b_proj.bias)
             self.b_heads[head_key] = b_proj
 
-            v_last_proj = nn.Linear(hidden_size, out_feat)
+            v_last_proj = nn.Linear(hidden_size, out_feat, bias=False)
             nn.init.normal_(v_last_proj.weight, std=writer_cfg.b_init_scale)
-            nn.init.zeros_(v_last_proj.bias)
             self.val_last_projs[head_key] = v_last_proj
 
-            v_layer_proj = nn.Linear(hidden_size, out_feat)
+            v_layer_proj = nn.Linear(hidden_size, out_feat, bias=False)
             nn.init.normal_(v_layer_proj.weight, std=writer_cfg.b_init_scale)
-            nn.init.zeros_(v_layer_proj.bias)
             self.val_layer_projs[head_key] = v_layer_proj
 
             self.b_film_gamma[head_key] = nn.Parameter(
                 torch.zeros(1, num_grp, 1, out_feat, dtype=torch.float32)
             )
-            self.b_film_beta[head_key] = nn.Parameter(
-                torch.zeros(1, num_grp, 1, out_feat, dtype=torch.float32)
-            )
-            self.b_slot_scales[head_key] = nn.Parameter(
-                torch.full((1, num_grp, dynamic_rank, 1), 0.05, dtype=torch.float32)
+            self.b_log_scales[head_key] = nn.Parameter(
+                torch.full((1, num_grp, dynamic_rank, 1), math.log(0.08), dtype=torch.float32)
             )
 
         layer_ids = [
@@ -407,17 +400,15 @@ class CompactHyperMemoryWriter(nn.Module):
             a_chunk_unit = F.normalize(a_raw, p=2, dim=-1, eps=1e-6)
             a_chunk = a_chunk_unit * a_scale
 
-            b_raw = (
-                (1.0 + self.b_film_gamma[head_key])
-                * (
-                    self.b_heads[head_key](s_grp)
-                    + self.val_last_projs[head_key](v_last_grp)
-                    + self.val_layer_projs[head_key](v_layer_grp)
-                )
-                + self.b_film_beta[head_key]
+            b_raw = (1.0 + self.b_film_gamma[head_key]) * (
+                self.b_heads[head_key](s_grp)
+                + self.val_last_projs[head_key](v_last_grp)
+                + self.val_layer_projs[head_key](v_layer_grp)
             )
             b_unit = F.normalize(b_raw, p=2, dim=-1, eps=1e-6)
-            b_scale = self.b_slot_scales[head_key].clamp(-1.5, 1.5)
+            b_scale = torch.exp(
+                self.b_log_scales[head_key].clamp(math.log(0.01), math.log(1.25))
+            )
             b_chunk = (b_unit * b_scale).transpose(-1, -2)  # (B, G, out_features, r)
 
             first_name = self.target_specs[indices[0]].name
