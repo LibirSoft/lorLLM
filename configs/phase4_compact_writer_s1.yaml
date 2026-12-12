@@ -25,7 +25,7 @@ writer:
   num_layers: 2
   dropout: 0.0
   a_init_scale: 0.02
-  b_init_scale: 0.00003
+  b_init_scale: 0.02
   use_input_layernorm: true
   attn_diversity_weight: 0.10
   direct_key_scale_init: 1.0
@@ -47,7 +47,7 @@ train:
   output_dir: "runs/phase4_compact_writer_s1"
   batch_size: 2
   grad_accum_steps: 4
-  lr: 0.0002
+  lr: 0.0003
   weight_decay: 0.01
   warmup_steps: 150
   max_steps: 2500
