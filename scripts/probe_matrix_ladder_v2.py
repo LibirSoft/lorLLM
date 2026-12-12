@@ -258,6 +258,7 @@ class LadderAttentionController:
         self.mu_k: Optional[torch.Tensor] = None  # [L, H_kv, d]
         self.favor_W: Optional[torch.Tensor] = None  # [L, H_kv, D, d] float32
         self.favor_gamma: float = 6.0
+        self.favor_tau: float = 1.0
 
         self.handles: list[Any] = []
         self._orig_eager_fn = qwen3_mod.eager_attention_forward
@@ -387,6 +388,36 @@ class LadderAttentionController:
                 comb = (1.0 - w_mem) * local_out.float() + w_mem * mem_mean_q
                 return comb.to(local_out.dtype).transpose(1, 2).contiguous(), None
 
+            if ctrl.read_mode == "matrix_favor_exact":
+                state = ctrl.mem_state[l_idx]
+                if state is None:
+                    return local_out.transpose(1, 2).contiguous(), None
+                M_l, z_l = state  # [B_mem, H_kv, d, D] bf16, [B_mem, H_kv, D] f32
+                if idx is not None:
+                    M_l = M_l[idx]
+                    z_l = z_l[idx]
+                assert ctrl.favor_W is not None
+                W_l = ctrl.favor_W[l_idx]  # [H_kv, D, d]
+                D_feat = W_l.shape[1]
+                inv_s = 1.0 / (math.pow(float(d), 0.25) * math.sqrt(float(ctrl.favor_tau)))
+                q_s = query.float().view(bsz_q, h_kv, G, t_q, d).reshape(bsz_q, h_kv, G * t_q, d) * inv_s
+                q_norm2 = (q_s * q_s).sum(dim=-1, keepdim=True)
+                proj = torch.einsum("bhtd,hkd->bhtk", q_s, W_l)
+                phi_q = torch.exp((proj - 0.5 * q_norm2).clamp(-30.0, 30.0)) / math.sqrt(float(D_feat))
+                mem_num = torch.matmul(phi_q, M_l.float().transpose(-1, -2))
+                Z_mem = torch.einsum("bhtk,bhk->bht", phi_q, z_l.float()).unsqueeze(-1).clamp_min(1e-12)
+                mem_mean = mem_num / Z_mem
+
+                log_Z_loc = torch.logsumexp(logits_loc.float(), dim=-1, keepdim=True)
+                log_Z_mem = torch.log((ctrl.read_scale * Z_mem).clamp_min(1e-12))
+                log_Z_mem_q = log_Z_mem.view(bsz_q, h_kv, G, t_q, 1).reshape(bsz_q, h_q, t_q, 1)
+                w_mem = torch.sigmoid(log_Z_mem_q - log_Z_loc)
+                if hm_kv is not None:
+                    w_mem = w_mem * hm_kv.repeat_interleave(G).view(1, h_q, 1, 1)
+                mem_mean_q = mem_mean.view(bsz_q, h_kv, G, t_q, d).reshape(bsz_q, h_q, t_q, d)
+                comb = (1.0 - w_mem) * local_out.float() + w_mem * mem_mean_q
+                return comb.to(local_out.dtype).transpose(1, 2).contiguous(), None
+
             raise ValueError(f"Unknown read_mode {ctrl.read_mode!r}")
 
         qwen3_mod.eager_attention_forward = dcm_ladder_attention
@@ -462,6 +493,7 @@ class LadderAttentionController:
         mu_k: Optional[torch.Tensor] = None,
         favor_W: Optional[torch.Tensor] = None,
         favor_gamma: float = 6.0,
+        favor_tau: float = 1.0,
     ):
         self.read_mode = read_mode
         self.mem_state = mem_state
@@ -473,6 +505,7 @@ class LadderAttentionController:
         self.mu_k = mu_k
         self.favor_W = favor_W
         self.favor_gamma = float(favor_gamma)
+        self.favor_tau = float(favor_tau)
         self.q_pre_cache.clear()
         try:
             yield
@@ -1140,6 +1173,7 @@ def eval_cf_for_config(
     mu_k: Optional[torch.Tensor] = None,
     favor_W: Optional[torch.Tensor] = None,
     favor_gamma: float = 6.0,
+    favor_tau: float = 1.0,
     batch_size: int = 8,
 ) -> dict[str, float]:
     """Compute unseen val CF: Teacher_cf, Empty_orig, Empty_cf, DCM_orig, DCM_cf, P(new>old)."""
@@ -1189,7 +1223,7 @@ def eval_cf_for_config(
         with ctrl.read_context(
             read_mode=read_mode, mem_state=mem, mem_batch_idx=idx,
             active_head_mask=head_mask, use_prerope_q=use_prerope_q,
-            pos_offset=po, read_scale=read_scale, mu_k=mu_k, favor_W=favor_W, favor_gamma=favor_gamma,
+            pos_offset=po, read_scale=read_scale, mu_k=mu_k, favor_W=favor_W, favor_gamma=favor_gamma, favor_tau=favor_tau,
         ):
             dl_cf = base_model(input_ids=cf_s_ids, attention_mask=cf_s_m, use_cache=False).logits
             dl_co = base_model(input_ids=co_s_ids, attention_mask=co_s_m, use_cache=False).logits
@@ -1381,22 +1415,229 @@ def eval_matrix_rule_n1_and_n4(
     return res
 
 
+def _build_favor_exact_single_batch(
+    chunk_encs: list[dict[str, Any]],
+    ctrl: LadderAttentionController,
+    favor_W: torch.Tensor,
+    favor_tau: float = 1.0,
+) -> dict[int, tuple[torch.Tensor, torch.Tensor]]:
+    """Stream layer-by-layer FAVOR+ state (bf16 M_l, f32 z_l) in <150 MiB/batch."""
+    d = ctrl.head_dim
+    bsz = chunk_encs[0]["mask"].shape[0]
+    h_kv = ctrl.num_kv_heads
+    device = chunk_encs[0]["mask"].device
+    d_feat = favor_W.shape[2]
+    inv_s = 1.0 / (math.pow(float(d), 0.25) * math.sqrt(float(favor_tau)))
+
+    mem_by_layer: dict[int, tuple[torch.Tensor, torch.Tensor]] = {}
+    for l in range(ctrl.num_layers):
+        W_l = favor_W[l]
+        M_l = torch.zeros((bsz, h_kv, d, d_feat), device=device, dtype=torch.float32)
+        z_l = torch.zeros((bsz, h_kv, d_feat), device=device, dtype=torch.float32)
+        for enc in chunk_encs:
+            k_s = enc["k_pre"][l].float() * inv_s  # [B, H_kv, T, d]
+            v_l = enc["v"][l].float()
+            t_len = k_s.shape[2]
+            wm = (enc["mask"] > 0).to(torch.float32).view(bsz, 1, t_len, 1)
+            k_norm2 = (k_s * k_s).sum(dim=-1, keepdim=True)
+            proj = torch.einsum("bhtd,hkd->bhtk", k_s, W_l)
+            phi_k = (torch.exp((proj - 0.5 * k_norm2).clamp(-30.0, 30.0)) / math.sqrt(float(d_feat))) * wm
+            M_l = M_l + torch.matmul(v_l.transpose(-1, -2), phi_k)
+            z_l = z_l + phi_k.sum(dim=2)
+        mem_by_layer[l] = (M_l.to(torch.bfloat16), z_l)
+    return mem_by_layer
+
+
+@torch.no_grad()
+def eval_streaming_all224_vpos0(
+    base_model: torch.nn.Module,
+    ctrl: LadderAttentionController,
+    tokenizer: Any,
+    t_batches_n1: list[dict[str, Any]],
+    batches_n4: list[dict[str, Any]],
+    cf_probes: list[dict[str, Any]],
+    collator: DCMMultiChunkCollator,
+    empty_all: float,
+    *,
+    name: str,
+    kind: str,  # "rls" | "conflict_rls" | "favor_exact"
+    mu_k: torch.Tensor,
+    mu_v: torch.Tensor,
+    scales: list[float],
+    favor_W: Optional[torch.Tensor] = None,
+    favor_tau: float = 1.0,
+    surp_threshold: Optional[float] = None,
+    device: torch.device,
+) -> dict[str, Any]:
+    """Memory-safe per-batch All-224 vpos0 evaluation (builds 1 batch memory at a time)."""
+    all_layers = set(range(ctrl.num_layers))
+    hm_all = torch.ones((ctrl.num_layers, ctrl.num_kv_heads), device=device, dtype=torch.float32)
+    read_mode = "matrix_favor_exact" if kind == "favor_exact" else "matrix_additive"
+    eff_mu_k = None if kind == "favor_exact" else mu_k
+
+    def _build_fn(encs):
+        if kind == "favor_exact":
+            assert favor_W is not None
+            return _build_favor_exact_single_batch(encs, ctrl, favor_W, favor_tau=favor_tau)
+        return _build_matrix_mem_batch(
+            encs, ctrl, rule=kind, mu_k=mu_k, mu_v=mu_v,
+            active_layers=all_layers, surp_threshold=surp_threshold,
+        )
+
+    # Accumulate scale sweep one batch at a time (0 OOM)
+    accum = {s: {"dt0": 0.0, "dall": 0.0, "dtop1": 0.0, "st0": 0.0, "sall": 0.0} for s in scales}
+    nb = len(t_batches_n1)
+    for b in t_batches_n1:
+        mem = _build_fn([b["enc"]])
+        bsz_ep, q_per_ep = b["bsz_ep"], b["q_per_ep"]
+        idx_swp = ((torch.arange(bsz_ep, device=device) - 1) % bsz_ep).repeat_interleave(q_per_ep)
+        po = torch.full((b["s_ids"].shape[0],), 512, dtype=torch.long, device=device)
+        for s in scales:
+            with ctrl.read_context(
+                read_mode=read_mode, mem_state=mem, mem_batch_idx=b["idx_dcm"],
+                active_head_mask=hm_all, use_prerope_q=False, pos_offset=po,
+                read_scale=s, mu_k=eff_mu_k, favor_W=favor_W, favor_tau=favor_tau,
+            ):
+                dl = base_model(input_ids=b["s_ids"], attention_mask=b["s_mask"], use_cache=False).logits
+            with ctrl.read_context(
+                read_mode=read_mode, mem_state=mem, mem_batch_idx=idx_swp,
+                active_head_mask=hm_all, use_prerope_q=False, pos_offset=po,
+                read_scale=s, mu_k=eff_mu_k, favor_W=favor_W, favor_tau=favor_tau,
+            ):
+                sl = base_model(input_ids=b["s_ids"], attention_mask=b["s_mask"], use_cache=False).logits
+            md = compute_sliced_metrics(dl, b["s_lbl"])
+            ms = compute_sliced_metrics(sl, b["s_lbl"])
+            accum[s]["dt0"] += md["nll_tok0"]
+            accum[s]["dall"] += md["nll_all"]
+            accum[s]["dtop1"] += md["tok0_top1"]
+            accum[s]["st0"] += ms["nll_tok0"]
+            accum[s]["sall"] += ms["nll_all"]
+        del mem
+        torch.cuda.empty_cache()
+
+    sweep = [
+        {
+            "scale": s,
+            "dcm_tok0": v["dt0"] / nb, "dcm_all": v["dall"] / nb, "dcm_top1": v["dtop1"] / nb,
+            "swp_tok0": v["st0"] / nb, "swp_all": v["sall"] / nb,
+            "dNLL_ep_all": (v["sall"] - v["dall"]) / nb,
+            "dNLL_ep_tok0": (v["st0"] - v["dt0"]) / nb,
+        }
+        for s, v in accum.items()
+    ]
+    safe = [r for r in sweep if r["swp_all"] <= empty_all + 0.5]
+    best = min(safe or sweep, key=lambda r: r["dcm_all"])
+    s_star = best["scale"]
+
+    # F1 at s*
+    df1 = sf1 = 0.0
+    nq = 0
+    for b in t_batches_n1:
+        mem = _build_fn([b["enc"]])
+        bsz_ep, q_per_ep = b["bsz_ep"], b["q_per_ep"]
+        idx_swp = ((torch.arange(bsz_ep, device=device) - 1) % bsz_ep).repeat_interleave(q_per_ep)
+        po = torch.full((b["s_gen_ids"].shape[0],), 512, dtype=torch.long, device=device)
+        ps = b["s_gen_ids"].shape[1]
+        with ctrl.read_context(
+            read_mode=read_mode, mem_state=mem, mem_batch_idx=b["idx_dcm"],
+            active_head_mask=hm_all, use_prerope_q=False, pos_offset=po,
+            read_scale=s_star, mu_k=eff_mu_k, favor_W=favor_W, favor_tau=favor_tau,
+        ):
+            dg = base_model.generate(
+                input_ids=b["s_gen_ids"], attention_mask=b["s_gen_mask"],
+                max_new_tokens=16, do_sample=False,
+                pad_token_id=tokenizer.pad_token_id, eos_token_id=tokenizer.eos_token_id,
+            )
+        with ctrl.read_context(
+            read_mode=read_mode, mem_state=mem, mem_batch_idx=idx_swp,
+            active_head_mask=hm_all, use_prerope_q=False, pos_offset=po,
+            read_scale=s_star, mu_k=eff_mu_k, favor_W=favor_W, favor_tau=favor_tau,
+        ):
+            sg = base_model.generate(
+                input_ids=b["s_gen_ids"], attention_mask=b["s_gen_mask"],
+                max_new_tokens=16, do_sample=False,
+                pad_token_id=tokenizer.pad_token_id, eos_token_id=tokenizer.eos_token_id,
+            )
+        for i, alts in enumerate(b["alt_answers"]):
+            nq += 1
+            df1 += max_metric_over_golds(compute_token_f1, tokenizer.decode(dg[i, ps:], skip_special_tokens=True), alts)
+            sf1 += max_metric_over_golds(compute_token_f1, tokenizer.decode(sg[i, ps:], skip_special_tokens=True), alts)
+        del mem
+        torch.cuda.empty_cache()
+
+    cf_res = eval_cf_for_config(
+        base_model, ctrl, collator, cf_probes, device,
+        read_mode=read_mode, build_mem_fn=_build_fn, head_mask=hm_all,
+        use_prerope_q=False, pos_offset_val=512, read_scale=s_star,
+        mu_k=eff_mu_k, favor_W=favor_W, favor_tau=favor_tau, batch_size=4,
+    )
+
+    n4_dt0 = n4_dall = n4_st0 = n4_sall = 0.0
+    for b4 in batches_n4:
+        mem4 = _build_fn(b4["encs"])
+        bsz_ep, q_per_ep = b4["bsz_ep"], b4["q_per_ep"]
+        idx_swp = ((torch.arange(bsz_ep, device=device) - 1) % bsz_ep).repeat_interleave(q_per_ep)
+        po = torch.full((b4["s_ids"].shape[0],), 512, dtype=torch.long, device=device)
+        with ctrl.read_context(
+            read_mode=read_mode, mem_state=mem4, mem_batch_idx=b4["idx_dcm"],
+            active_head_mask=hm_all, use_prerope_q=False, pos_offset=po,
+            read_scale=s_star, mu_k=eff_mu_k, favor_W=favor_W, favor_tau=favor_tau,
+        ):
+            dl4 = base_model(input_ids=b4["s_ids"], attention_mask=b4["s_mask"], use_cache=False).logits
+        with ctrl.read_context(
+            read_mode=read_mode, mem_state=mem4, mem_batch_idx=idx_swp,
+            active_head_mask=hm_all, use_prerope_q=False, pos_offset=po,
+            read_scale=s_star, mu_k=eff_mu_k, favor_W=favor_W, favor_tau=favor_tau,
+        ):
+            sl4 = base_model(input_ids=b4["s_ids"], attention_mask=b4["s_mask"], use_cache=False).logits
+        md4 = compute_sliced_metrics(dl4, b4["s_lbl"])
+        ms4 = compute_sliced_metrics(sl4, b4["s_lbl"])
+        n4_dt0 += md4["nll_tok0"]; n4_dall += md4["nll_all"]
+        n4_st0 += ms4["nll_tok0"]; n4_sall += ms4["nll_all"]
+        del mem4
+        torch.cuda.empty_cache()
+
+    nb4 = len(batches_n4)
+    res = {
+        "name": name,
+        "s_star": s_star,
+        "n1": {**best, "dcm_f1": df1 / nq, "swp_f1": sf1 / nq, "dF1_ep": (df1 - sf1) / nq},
+        "cf": cf_res,
+        "n4": {
+            "dcm_all": n4_dall / nb4, "swp_all": n4_sall / nb4,
+            "dNLL_ep_all": (n4_sall - n4_dall) / nb4,
+            "dNLL_ep_tok0": (n4_st0 - n4_dt0) / nb4,
+        },
+        "sweep": sweep,
+    }
+    print(
+        f"  [{name:<28}] s*={s_star:<4} | N1 all={res['n1']['dcm_all']:.3f} (Swp={res['n1']['swp_all']:.3f}, dNLL={res['n1']['dNLL_ep_all']:+.3f}) "
+        f"top1={res['n1']['dcm_top1']*100:4.1f}% F1={res['n1']['dcm_f1']*100:4.1f}% (Swp={res['n1']['swp_f1']*100:4.1f}%) | "
+        f"CF P(new>old)={cf_res['p_new_gt_old_all']*100:4.1f}% | N4 dNLL_all={res['n4']['dNLL_ep_all']:+.3f}",
+        flush=True,
+    )
+    return res
+
+
 @torch.no_grad()
 def run_diag5_v3_update_key_sim(
     base_model: torch.nn.Module,
     ctrl: LadderAttentionController,
     tokenizer: Any,
     mu_k: torch.Tensor,
-    top_heads: list[dict[str, Any]],
+    top_heads: Optional[list[dict[str, Any]]],
     device: torch.device,
     num_episodes: int = 32,
     seed: int = 442,
 ) -> dict[str, Any]:
-    """Measure centered key cosine similarity between v3 old_value and new_value tokens (plus entity tokens)."""
+    """Measure centered key cosine similarity between v3 old_value and new_value tokens (plus preceding tokens)."""
     v3_eps = generate_multi_chunk_episodes(
         split="val", num_episodes=num_episodes, num_chunks=4, seed=seed, benchmark_version="v3"
     )
-    top32 = [(h["layer"], h["kv_head"]) for h in top_heads[:32]]
+    if top_heads is not None:
+        head_sel = [(h["layer"], h["kv_head"]) for h in top_heads[:32]]
+    else:
+        head_sel = [(l, h) for l in range(ctrl.num_layers // 2, ctrl.num_layers) for h in range(ctrl.num_kv_heads)]
 
     def _find_span_last_tok(toks: list[int], text_str: str) -> Optional[int]:
         for var in (" " + text_str, text_str):
@@ -1429,7 +1670,7 @@ def run_diag5_v3_update_key_sim(
         enct = encode_chunk_all_kvs(base_model, ctrl, tt, mt)
 
         cs_v, cs_p = [], []
-        for l, h in top32:
+        for l, h in head_sel:
             k_old = enc0["k_pre"][l][0, h, pos_old].float() - mu_k[l, h]
             k_new = enct["k_pre"][l][0, h, pos_new].float() - mu_k[l, h]
             cs_v.append(float(F.cosine_similarity(k_old, k_new, dim=0)))
@@ -1458,6 +1699,7 @@ def main() -> None:
     parser.add_argument("--max-cf-probes", type=int, default=64)
     parser.add_argument("--batch-size", type=int, default=4)
     parser.add_argument("--seed", type=int, default=442)
+    parser.add_argument("--only-all224-and-diag5", action="store_true")
     parser.add_argument("--output-json", type=str, default="runs/probe_matrix_ladder_v2/results.json")
     args = parser.parse_args()
 
@@ -1476,6 +1718,86 @@ def main() -> None:
     train_cal = build_unique_squad_episodes(squad_train, 64, 1, args.seed, offset=9_000)
     val_n1 = build_unique_squad_episodes(squad_val, args.num_paragraphs, args.max_qas_per_para, args.seed, offset=19_000)
     print(f"[Suite v2] Loaded {len(val_n1)} unique unseen val SQuAD N=1 paragraphs ({sum(len(e.final_qas) for e in val_n1)} QAs).", flush=True)
+
+    if args.only_all224_and_diag5:
+        print("\n=== Fast Calibrate mu_k, mu_v on Train (64 eps) ===", flush=True)
+        mu_k, mu_v, _ = run_diag1_calibration_and_spectrum(base_model, ctrl, train_cal, val_n1[:8], collator, device, batch_size=args.batch_size)
+        cf_probes = build_val_cf_probes(val_n1, seed=args.seed, max_probes=args.max_cf_probes)
+        t_batches_n1 = []
+        e_all_sum = 0.0
+        for st in range(0, len(val_n1), args.batch_size):
+            eps = val_n1[st : st + args.batch_size]
+            b = collator(eps)
+            f = b["final"]
+            s_ids, s_m, s_lbl = f["student_input_ids"].to(device), f["student_attention_mask"].to(device), f["student_labels"].to(device)
+            e_lg = base_model(input_ids=s_ids, attention_mask=s_m, use_cache=False).logits
+            e_all_sum += compute_sliced_metrics(e_lg, s_lbl)["nll_all"]
+            c_ids, c_m = b["chunk_input_ids"][0].to(device), b["chunk_attention_mask"][0].to(device)
+            enc = encode_chunk_all_kvs(base_model, ctrl, c_ids, c_m, compute_surprisal=True)
+            t_batches_n1.append({
+                "bsz_ep": len(eps), "q_per_ep": b["final_q_per_ep"], "enc": enc,
+                "idx_dcm": torch.arange(len(eps), device=device).repeat_interleave(b["final_q_per_ep"]),
+                "s_ids": s_ids, "s_mask": s_m, "s_lbl": s_lbl,
+                "s_gen_ids": f["student_gen_input_ids"].to(device),
+                "s_gen_mask": f["student_gen_attention_mask"].to(device),
+                "alt_answers": f["alt_answers"],
+            })
+        empty_all = e_all_sum / len(t_batches_n1)
+
+        val_n4_eps = build_depth_n_episodes(squad_val, val_n1[: args.num_multi_episodes], num_chunks=4, seed=args.seed)
+        batches_n4 = []
+        for st in range(0, len(val_n4_eps), args.batch_size):
+            eps = val_n4_eps[st : st + args.batch_size]
+            b = collator(eps)
+            f = b["final"]
+            encs = [
+                encode_chunk_all_kvs(base_model, ctrl, b["chunk_input_ids"][t].to(device), b["chunk_attention_mask"][t].to(device), compute_surprisal=True)
+                for t in range(4)
+            ]
+            batches_n4.append({
+                "bsz_ep": len(eps), "q_per_ep": b["final_q_per_ep"], "encs": encs,
+                "idx_dcm": torch.arange(len(eps), device=device).repeat_interleave(b["final_q_per_ep"]),
+                "s_ids": f["student_input_ids"].to(device),
+                "s_mask": f["student_attention_mask"].to(device),
+                "s_lbl": f["student_labels"].to(device),
+            })
+
+        all_surps = torch.cat([b["enc"]["surprisal"][b["enc"]["mask"] > 0] for b in t_batches_n1])
+        surp_thresh = max(2.0, float(torch.quantile(all_surps, 0.75).item()))
+        favor_W = make_orthogonal_random_features(ctrl.num_layers, ctrl.num_kv_heads, 512, ctrl.head_dim, args.seed, device)
+
+        print(f"\n=== Streaming All-224 vpos0 Check (Empty all={empty_all:.3f}, surp_thresh={surp_thresh:.2f}) ===", flush=True)
+        res_all224 = {}
+        for nm, knd, s_lst, f_tau, s_thr in [
+            ("C_cent_RLS_All224_vpos0", "rls", [0.02, 0.05, 0.1, 0.25, 0.5], 1.0, None),
+            ("C_ConflictRLS_All224_vpos0", "conflict_rls", [0.02, 0.05, 0.1, 0.25, 0.5], 1.0, surp_thresh),
+            ("FAVOR_D512_tau1.0_All224", "favor_exact", [0.5, 1.0, 2.0], 1.0, None),
+            ("FAVOR_D512_tau1.5_All224", "favor_exact", [0.5, 1.0, 2.0], 1.5, None),
+        ]:
+            res_all224[nm] = eval_streaming_all224_vpos0(
+                base_model, ctrl, tokenizer, t_batches_n1, batches_n4, cf_probes, collator, empty_all,
+                name=nm, kind=knd, mu_k=mu_k, mu_v=mu_v, scales=s_lst,
+                favor_W=favor_W if knd == "favor_exact" else None,
+                favor_tau=f_tau, surp_threshold=s_thr, device=device,
+            )
+
+        print("\n=== Diag 5: v3 Update Old-Value vs New-Value Centered Key Similarity (Layers 14-27) ===", flush=True)
+        diag5 = run_diag5_v3_update_key_sim(
+            base_model, ctrl, tokenizer, mu_k, None, device, num_episodes=32, seed=args.seed
+        )
+        print(
+            f"  Checked {diag5['pairs_checked']} update pairs (Layers 14-27): "
+            f"val_tok centered cos mean={diag5['val_tok_centered_cos_mean']:.3f} "
+            f"[min={diag5['val_tok_centered_cos_min']:.3f}, max={diag5['val_tok_centered_cos_max']:.3f}] | "
+            f"preceding_tok centered cos mean={diag5['preceding_tok_centered_cos_mean']:.3f}",
+            flush=True,
+        )
+        out_p = Path("runs/probe_matrix_ladder_v2/all224_diag5_results.json")
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(json.dumps({"empty_all": empty_all, "all224_vpos0": res_all224, "diag5": diag5}, indent=2), encoding="utf-8")
+        print(f"\n[Suite v2 Fast] Saved -> {out_p}", flush=True)
+        print("ALL224_AND_DIAG5_DONE", flush=True)
+        return
 
     # --- Diag 1 ---
     print("\n=== Diag 1: Calibration (Train) & Centered vs Uncentered Spectrum (Unseen Val) ===", flush=True)
