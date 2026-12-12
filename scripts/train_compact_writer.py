@@ -76,6 +76,75 @@ def _pad_sequences(
     return ids, mask
 
 
+def _cat_memories(mems: Sequence[DynamicMemoryState]) -> DynamicMemoryState:
+    first = mems[0]
+    return DynamicMemoryState(
+        layers={
+            name: DynamicLayerState(
+                B=torch.cat([m.layers[name].B for m in mems], dim=0),
+                A=torch.cat([m.layers[name].A for m in mems], dim=0)
+                if first.layers[name].A is not None
+                else None,
+            )
+            for name in first.layers
+        }
+    )
+
+
+@torch.no_grad()
+def _score_qa_batch_nll(
+    dcm: DCMModel,
+    tokenizer: Any,
+    qas: Sequence[EpisodeQA],
+    target_answers: Sequence[str],
+    memory: Optional[DynamicMemoryState],
+    device: torch.device,
+) -> tuple[list[float], list[float]]:
+    pad_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else tokenizer.eos_token_id
+    eos_id = tokenizer.eos_token_id
+    sys_qa = EXTRACTIVE_SYSTEM_PROMPTS[0]
+
+    seqs: list[list[int]] = []
+    lbls: list[list[int]] = []
+    for qa, ans in zip(qas, target_answers):
+        ans_ids = tokenizer.encode(ans.strip(), add_special_tokens=False)
+        if eos_id is not None:
+            ans_ids = ans_ids + [eos_id]
+        p_str = format_chat_prompt(
+            tokenizer,
+            f"Question:\n{qa.question}",
+            enable_thinking=False,
+            system_prompt=qa.system_prompt or sys_qa,
+        )
+        p_ids = tokenizer.encode(p_str, add_special_tokens=False)
+        seqs.append(p_ids + ans_ids)
+        lbls.append([-100] * len(p_ids) + ans_ids)
+
+    in_ids, in_mask = _pad_sequences(seqs, pad_id, left_pad=False)
+    in_lbls, _ = _pad_sequences(lbls, -100, left_pad=False)
+    mem_dev = memory.to(device=device, dtype=torch.bfloat16) if memory is not None else None
+    ctx_mgr = (
+        dcm.manager.base_only()
+        if mem_dev is None
+        else dcm.manager.with_memory(mem_dev, enable_static=False)
+    )
+    with ctx_mgr:
+        out = dcm.base_model(input_ids=in_ids.to(device), attention_mask=in_mask.to(device), use_cache=False)
+
+    shift_logits = out.logits[:, :-1, :]
+    shift_labels = in_lbls[:, 1:].to(device)
+    nll_all_list: list[float] = []
+    nll_tok0_list: list[float] = []
+    for b in range(len(qas)):
+        vm = shift_labels[b] != -100
+        vl = shift_logits[b][vm].float()
+        vt = shift_labels[b][vm]
+        losses = F.cross_entropy(vl, vt, reduction="none")
+        nll_all_list.append(float(losses.mean().item()))
+        nll_tok0_list.append(float(losses[0].item()))
+    return nll_all_list, nll_tok0_list
+
+
 def _slice_single_memory(mem: DynamicMemoryState, idx: int) -> DynamicMemoryState:
     return DynamicMemoryState(
         layers={
@@ -345,18 +414,32 @@ def evaluate_unseen_val(
     cf_new_tok0: list[float] = []
     cf_f1_new = 0.0
     cf_f1_old = 0.0
-    for idx, probe in enumerate(cf_probes):
-        qa = probe["qa"]
-        o_all, o_t0 = _score_single_qa_nll(dcm, tokenizer, qa, probe["gold_orig"], cf_mems[idx], device)
-        c_all, c_t0 = _score_single_qa_nll(dcm, tokenizer, qa, probe["gold_cf"], cf_mems[idx], device)
-        cf_orig_all.append(o_all)
-        cf_new_all.append(c_all)
-        cf_orig_tok0.append(o_t0)
-        cf_new_tok0.append(c_t0)
-        res_gen = _eval_qa_with_memory(dcm, tokenizer, [(None, qa)], cf_mems[idx], device, max_new_tokens=max_new_tokens)
-        pred_txt = res_gen["preds"][0]
-        cf_f1_new += compute_token_f1(pred_txt, probe["gold_cf"])
-        cf_f1_old += compute_token_f1(pred_txt, probe["gold_orig"])
+    for start in range(0, len(cf_probes), 8):
+        sub = cf_probes[start : start + 8]
+        cat_mem = _cat_memories(cf_mems[start : start + 8])
+        sub_qas = [p["qa"] for p in sub]
+        o_all, o_t0 = _score_qa_batch_nll(
+            dcm, tokenizer, sub_qas, [p["gold_orig"] for p in sub], cat_mem, device
+        )
+        c_all, c_t0 = _score_qa_batch_nll(
+            dcm, tokenizer, sub_qas, [p["gold_cf"] for p in sub], cat_mem, device
+        )
+        cf_orig_all.extend(o_all)
+        cf_new_all.extend(c_all)
+        cf_orig_tok0.extend(o_t0)
+        cf_new_tok0.extend(c_t0)
+        res_gen = _eval_qa_with_memory(
+            dcm,
+            tokenizer,
+            [(None, p["qa"]) for p in sub],
+            cat_mem,
+            device,
+            max_new_tokens=max_new_tokens,
+            eval_batch_size=len(sub),
+        )
+        for p, pred_txt in zip(sub, res_gen["preds"]):
+            cf_f1_new += compute_token_f1(pred_txt, p["gold_cf"])
+            cf_f1_old += compute_token_f1(pred_txt, p["gold_orig"])
 
     n_cf = len(cf_probes)
     report = {
@@ -408,18 +491,23 @@ def main() -> None:
     writer_params = dcm.writer_parameters()
     writer_param_count = sum(p.numel() for p in writer_params)
 
-    # Check exact BF16 read-time DeltaW memory size via a dummy single-item forward
+    # Check exact BF16 read-time DeltaW memory size + Step-0 sanity bounds
     with torch.no_grad():
-        dummy_ids = torch.ones((1, 8), dtype=torch.long, device=device)
-        dummy_mask = torch.ones((1, 8), dtype=torch.long, device=device)
+        dummy_ids = torch.ones((1, 32), dtype=torch.long, device=device)
+        dummy_mask = torch.ones((1, 32), dtype=torch.long, device=device)
         dummy_mem = dcm.write_memory(dummy_ids, dummy_mask, prev_memory=None)
         delta_w_mib = dummy_mem.to(dtype=torch.bfloat16).memory_mib()
+        b0 = dummy_mem.mean_b_norm()
+        div0 = float(dummy_mem.attn_diversity_loss.item()) if dummy_mem.attn_diversity_loss is not None else 0.0
     if cfg.lora.dynamic_rank == 16 and set(cfg.lora.target_modules) == {"self_attn.v_proj", "mlp.up_proj"}:
         assert abs(delta_w_mib - 5.25) < 1e-3, f"Expected 5.25 MiB, got {delta_w_mib:.4f}"
+    assert b0 < 1.0, f"Exploding Step-0 b_norm={b0:.4f} (expected < 1.0)"
+    assert div0 < 0.5, f"Step-0 slot collapse div={div0:.4f} (expected < 0.5)"
 
     print(
         f"[Stage 1] Device={device} | Writer params={writer_param_count/1e6:.2f}M | "
-        f"Read-time DeltaW (BF16)={delta_w_mib:.3f} MiB ({delta_w_mib*1024/112:.1f} KV tok)",
+        f"Read-time DeltaW (BF16)={delta_w_mib:.3f} MiB ({delta_w_mib*1024/112:.1f} KV tok) | "
+        f"Step-0 sanity: b_norm={b0:.4f} div={div0:.4f}",
         flush=True,
     )
 

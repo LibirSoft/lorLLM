@@ -80,6 +80,7 @@ class TestCompactHyperMemoryWriter(unittest.TestCase):
             num_heads=4,
             num_layers=2,
             use_input_layernorm=True,
+            b_init_scale=3e-5,
         )
         writer = build_memory_writer(
             hidden_size=hidden_size,
@@ -91,10 +92,10 @@ class TestCompactHyperMemoryWriter(unittest.TestCase):
         ).to(device)
         self.assertIsInstance(writer, CompactHyperMemoryWriter)
 
-        bsz, seq_len = 2, 12
+        bsz, seq_len = 2, 32
         hs = tuple(torch.randn(bsz, seq_len, hidden_size, device=device) for _ in range(num_layers + 1))
         mask = torch.ones(bsz, seq_len, dtype=torch.long, device=device)
-        mask[1, 9:] = 0
+        mask[1, 24:] = 0
         target_inputs = {
             sp.name: torch.randn(bsz, seq_len, hidden_size, device=device)
             for sp in specs
@@ -105,6 +106,8 @@ class TestCompactHyperMemoryWriter(unittest.TestCase):
         self.assertIsNotNone(mem1.latent_state)
         self.assertEqual(mem1.latent_state.shape, (bsz, len(specs), rank, cfg.writer_dim))
         self.assertIsNotNone(mem1.attn_diversity_loss)
+        self.assertLess(mem1.mean_b_norm(), 1.0)
+        self.assertLess(float(mem1.attn_diversity_loss.item()), 0.5)
         self.assertEqual(len(mem1.layers), len(specs))
 
         # Check exact A/B shapes and BF16 byte accounting

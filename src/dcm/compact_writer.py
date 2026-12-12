@@ -136,9 +136,17 @@ class CompactHyperMemoryWriter(nn.Module):
         self.x_in_proj = nn.Linear(hidden_size, self.writer_dim)
         self.tok_norm = nn.LayerNorm(self.writer_dim)
 
-        # Target-conditioned queries
+        # Target-conditioned orthogonal queries + learnable positional anchors
+        q_init = torch.empty(dynamic_rank, self.writer_dim, dtype=torch.float32)
+        nn.init.orthogonal_(q_init)
+        q_init = q_init * math.sqrt(self.writer_dim)
         self.base_queries = nn.Parameter(
-            torch.randn(1, 1, dynamic_rank, self.writer_dim) * 0.02
+            q_init.view(1, 1, dynamic_rank, self.writer_dim)
+        )
+        init_mu = torch.linspace(0.05, 0.95, dynamic_rank, dtype=torch.float32)
+        self.pos_logit_mu = nn.Parameter(torch.logit(init_mu))
+        self.pos_log_sigma = nn.Parameter(
+            torch.full((dynamic_rank,), math.log(12.0), dtype=torch.float32)
         )
         self.layer_emb = nn.Embedding(num_model_layers + 1, self.writer_dim)
         self.suffix_emb = nn.Embedding(len(unique_suffixes), self.writer_dim)
@@ -167,11 +175,13 @@ class CompactHyperMemoryWriter(nn.Module):
         nn.init.zeros_(self.retain_gate.weight)
         nn.init.constant_(self.retain_gate.bias, writer_cfg.retain_gate_bias_init)
 
-        # Dual-path soft attention pooling projections
+        # Dual-path soft attention pooling projections + value LayerNorms
         self.key_q_proj = nn.Linear(self.writer_dim, self.attn_dim)
         self.key_k_proj = nn.Linear(self.writer_dim, self.attn_dim)
         self.val_q_proj = nn.Linear(self.writer_dim, self.attn_dim)
         self.val_k_proj = nn.Linear(self.writer_dim, self.attn_dim)
+        self.v_last_norm = nn.LayerNorm(hidden_size)
+        self.v_layer_norm = nn.LayerNorm(hidden_size)
 
         # Grouped output heads by (suffix, in_features, out_features) + per-layer FiLM
         self._group_specs: list[tuple[str, int, int, list[int]]] = []
@@ -324,13 +334,27 @@ class CompactHyperMemoryWriter(nn.Module):
             s_t = self.out_norm(u_t)
             r_gate = None
 
-        # Dual-path soft attention pooling over chunk tokens
+        # Dual-path soft attention pooling over chunk tokens with positional anchors
         pad_mask_4d = ~valid_mask.view(batch_size, 1, 1, seq_len)
         scale_attn = 1.0 / math.sqrt(self.attn_dim)
+        valid_counts = valid_mask.sum(dim=1, keepdim=True).float()
+        rel_pos = (
+            (valid_mask.cumsum(dim=1).float() - 1.0)
+            / (valid_counts - 1.0).clamp_min(1.0)
+        ).clamp(0.0, 1.0)
+        mu = torch.sigmoid(self.pos_logit_mu).view(1, 1, self.dynamic_rank, 1)
+        sigma = torch.exp(self.pos_log_sigma.clamp(-2.0, 4.0)).view(
+            1, 1, self.dynamic_rank, 1
+        )
+        pos_bias = -sigma * (
+            rel_pos.view(batch_size, 1, 1, seq_len) - mu
+        ).square()
 
         kq = self.key_q_proj(s_t) * scale_attn
         kk = self.key_k_proj(tok_feat)
-        k_logits = torch.matmul(kq, kk.transpose(-1, -2)).masked_fill(pad_mask_4d, -1e9)
+        k_logits = (torch.matmul(kq, kk.transpose(-1, -2)) + pos_bias).masked_fill(
+            pad_mask_4d, -1e9
+        )
         key_attn_w = torch.softmax(k_logits, dim=-1)  # (B, N_t, r, T)
 
         w_norm = F.normalize(key_attn_w, p=2, dim=-1, eps=1e-6)
@@ -343,11 +367,17 @@ class CompactHyperMemoryWriter(nn.Module):
 
         vq = self.val_q_proj(s_t) * scale_attn
         vk = self.val_k_proj(tok_feat)
-        v_logits = torch.matmul(vq, vk.transpose(-1, -2)).masked_fill(pad_mask_4d, -1e9)
+        v_logits = (torch.matmul(vq, vk.transpose(-1, -2)) + pos_bias).masked_fill(
+            pad_mask_4d, -1e9
+        )
         val_attn_w = torch.softmax(v_logits, dim=-1)  # (B, N_t, r, T)
 
-        V_direct_last = torch.einsum("bnrt,btd->bnrd", val_attn_w, h_last)
-        V_direct_layer = torch.einsum("bnrt,bntd->bnrd", val_attn_w, X_in)
+        V_direct_last = self.v_last_norm(
+            torch.einsum("bnrt,btd->bnrd", val_attn_w, h_last)
+        )
+        V_direct_layer = self.v_layer_norm(
+            torch.einsum("bnrt,bntd->bnrd", val_attn_w, X_in)
+        )
 
         next_layers: dict[str, DynamicLayerState] = {}
         for head_key, in_feat, _out_feat, indices in self._group_specs:

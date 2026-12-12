@@ -25,9 +25,9 @@ writer:
   num_layers: 2
   dropout: 0.0
   a_init_scale: 0.02
-  b_init_scale: 0.005
+  b_init_scale: 0.00003
   use_input_layernorm: true
-  attn_diversity_weight: 0.02
+  attn_diversity_weight: 0.10
   direct_key_scale_init: 1.0
   state_gate_bias_init: -0.5
   retain_gate_bias_init: 1.0
@@ -39,7 +39,7 @@ data:
   max_teacher_tokens: 768
   cf_swap_prob: 0.5
   probes_per_para: 6
-  val_squad_n1_samples: 64
+  val_squad_n1_samples: 32
   val_cf_samples: 32
   seed: 42
 
@@ -47,7 +47,7 @@ train:
   output_dir: "runs/phase4_compact_writer_s1"
   batch_size: 2
   grad_accum_steps: 4
-  lr: 0.0003
+  lr: 0.0002
   weight_decay: 0.01
   warmup_steps: 150
   max_steps: 2500
