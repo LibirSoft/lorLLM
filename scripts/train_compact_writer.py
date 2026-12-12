@@ -413,7 +413,7 @@ def main() -> None:
         dummy_ids = torch.ones((1, 8), dtype=torch.long, device=device)
         dummy_mask = torch.ones((1, 8), dtype=torch.long, device=device)
         dummy_mem = dcm.write_memory(dummy_ids, dummy_mask, prev_memory=None)
-        delta_w_mib = dummy_mem.memory_mib()
+        delta_w_mib = dummy_mem.to(dtype=torch.bfloat16).memory_mib()
     if cfg.lora.dynamic_rank == 16 and set(cfg.lora.target_modules) == {"self_attn.v_proj", "mlp.up_proj"}:
         assert abs(delta_w_mib - 5.25) < 1e-3, f"Expected 5.25 MiB, got {delta_w_mib:.4f}"
 
