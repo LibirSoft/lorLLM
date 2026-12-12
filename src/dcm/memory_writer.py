@@ -1420,6 +1420,17 @@ def build_memory_writer(
     writer_cfg: WriterConfig,
 ) -> nn.Module:
     """Instantiate the configured Memory Writer architecture."""
+    if writer_cfg.writer_type == "compact_hyper":
+        from dcm.compact_writer import CompactHyperMemoryWriter
+
+        return CompactHyperMemoryWriter(
+            hidden_size=hidden_size,
+            num_model_layers=num_model_layers,
+            target_specs=target_specs,
+            dynamic_rank=dynamic_rank,
+            dynamic_mode=dynamic_mode,
+            writer_cfg=writer_cfg,
+        )
     if writer_cfg.writer_type == "direct_kv":
         return DirectKVMemoryWriter(
             hidden_size=hidden_size,

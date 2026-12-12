@@ -1,0 +1,63 @@
+# Phase 4 Stage 1: Compact Fixed-Rank Dual-Path Hypernetwork Writer (r=16, 5.25 MiB)
+# Single-chunk open-domain generalization (SQuAD train -> unseen SQuAD val + unseen CF)
+# Validated by Oracle DeltaW Gate Test (N=1 +34.1pp, N=4 +34.0pp vs 11.0% EqByte-48tok-SW)
+
+model:
+  model_name: "Qwen/Qwen3-0.6B"
+  dtype: "bfloat16"
+  enable_thinking: false
+
+lora:
+  target_modules:
+    - "self_attn.v_proj"
+    - "mlp.up_proj"
+  layer_indices: null
+  static_rank: 0
+  static_alpha: 0.0
+  dynamic_rank: 16
+  dynamic_alpha: 32.0
+  dynamic_mode: "dynamic_ab"
+
+writer:
+  writer_type: "compact_hyper"
+  writer_dim: 512
+  num_heads: 8
+  num_layers: 2
+  dropout: 0.0
+  a_init_scale: 0.02
+  b_init_scale: 0.005
+  use_input_layernorm: true
+  attn_diversity_weight: 0.02
+  direct_key_scale_init: 1.0
+  state_gate_bias_init: -0.5
+  retain_gate_bias_init: 1.0
+
+data:
+  max_chunk_words: 160
+  max_chunk_tokens: 256
+  max_query_tokens: 224
+  max_teacher_tokens: 768
+  cf_swap_prob: 0.5
+  probes_per_para: 6
+  val_squad_n1_samples: 64
+  val_cf_samples: 32
+  seed: 42
+
+train:
+  output_dir: "runs/phase4_compact_writer_s1"
+  batch_size: 2
+  grad_accum_steps: 4
+  lr: 0.0003
+  weight_decay: 0.01
+  warmup_steps: 150
+  max_steps: 2500
+  eval_every: 250
+  log_every: 25
+  grad_clip: 1.0
+  lambda_kd: 1.0
+  lambda_lm: 0.5
+  kd_temperature: 1.0
+  kd_top_k: 64
+  student_grad_checkpointing: true
+  max_new_tokens: 24
+  seed: 42

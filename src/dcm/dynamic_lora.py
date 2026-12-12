@@ -56,6 +56,8 @@ class DynamicMemoryState:
         distractor_gate_loss: Optional[torch.Tensor] = None,
         erase_collateral_loss: Optional[torch.Tensor] = None,
         min_write_loss: Optional[torch.Tensor] = None,
+        latent_state: Optional[torch.Tensor] = None,
+        attn_diversity_loss: Optional[torch.Tensor] = None,
     ) -> None:
         self.layers: dict[str, DynamicLayerState] = layers or {}
         self.write_sparsity: Optional[torch.Tensor] = write_sparsity
@@ -67,6 +69,8 @@ class DynamicMemoryState:
         self.distractor_gate_loss: Optional[torch.Tensor] = distractor_gate_loss
         self.erase_collateral_loss: Optional[torch.Tensor] = erase_collateral_loss
         self.min_write_loss: Optional[torch.Tensor] = min_write_loss
+        self.latent_state: Optional[torch.Tensor] = latent_state
+        self.attn_diversity_loss: Optional[torch.Tensor] = attn_diversity_loss
 
     @property
     def num_layers(self) -> int:
@@ -122,6 +126,12 @@ class DynamicMemoryState:
             else None,
             min_write_loss=self.min_write_loss.detach()
             if self.min_write_loss is not None
+            else None,
+            latent_state=self.latent_state.detach()
+            if self.latent_state is not None
+            else None,
+            attn_diversity_loss=self.attn_diversity_loss.detach()
+            if self.attn_diversity_loss is not None
             else None,
         )
 
@@ -179,6 +189,12 @@ class DynamicMemoryState:
             min_write_loss=self.min_write_loss.to(device=device)
             if self.min_write_loss is not None
             else None,
+            latent_state=self.latent_state.to(device=device, dtype=dtype)
+            if self.latent_state is not None
+            else None,
+            attn_diversity_loss=self.attn_diversity_loss.to(device=device)
+            if self.attn_diversity_loss is not None
+            else None,
         )
 
     def mean_b_norm(self) -> float:
@@ -234,6 +250,11 @@ class DynamicMemoryState:
             gate_bimodal_loss=self.gate_bimodal_loss,
             distractor_gate_loss=self.distractor_gate_loss,
             erase_collateral_loss=self.erase_collateral_loss,
+            min_write_loss=self.min_write_loss,
+            latent_state=self.latent_state.repeat_interleave(repeats, dim=0)
+            if self.latent_state is not None
+            else None,
+            attn_diversity_loss=self.attn_diversity_loss,
         )
 
     def roll_batch(self, shift: int = 1) -> "DynamicMemoryState":
@@ -268,6 +289,11 @@ class DynamicMemoryState:
             gate_bimodal_loss=self.gate_bimodal_loss,
             distractor_gate_loss=self.distractor_gate_loss,
             erase_collateral_loss=self.erase_collateral_loss,
+            min_write_loss=self.min_write_loss,
+            latent_state=torch.roll(self.latent_state, shifts=shift, dims=0)
+            if self.latent_state is not None
+            else None,
+            attn_diversity_loss=self.attn_diversity_loss,
         )
 
 

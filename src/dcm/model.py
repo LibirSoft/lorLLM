@@ -209,10 +209,10 @@ class DCMModel(nn.Module):
         """Encode a context chunk and return updated DynamicMemoryState."""
         apply_norm = bool(
             self.cfg.writer.use_input_layernorm
-            and self.cfg.writer.writer_type == "direct_kv"
+            and self.cfg.writer.writer_type in {"direct_kv", "compact_hyper"}
         )
         need_target_hooks = bool(
-            self.cfg.writer.writer_type == "direct_kv"
+            self.cfg.writer.writer_type in {"direct_kv", "compact_hyper"}
             and any("mlp." in sp.suffix for sp in self.target_specs)
         )
         if need_target_hooks:
@@ -234,7 +234,7 @@ class DCMModel(nn.Module):
             chunk_attention_mask,
             apply_input_layernorm=apply_norm,
         )
-        if self.cfg.writer.writer_type == "direct_kv":
+        if self.cfg.writer.writer_type in {"direct_kv", "compact_hyper"}:
             return self.writer(
                 hidden_states,
                 chunk_attention_mask,

@@ -83,6 +83,10 @@ class WriterConfig:
     gate_leaky_slope: float = 0.0
     min_write_target: Optional[float] = None
     min_write_weight: float = 0.0
+    attn_diversity_weight: float = 0.02
+    direct_key_scale_init: float = 1.0
+    state_gate_bias_init: float = -0.5
+    retain_gate_bias_init: float = 1.0
 
 
 @dataclass
@@ -120,6 +124,9 @@ class DataConfig:
     squad_max_qas_per_para: int = 2
     hotpot_items_per_episode: int = 1
     val_squad_n1_samples: int = 0
+    cf_swap_prob: float = 0.5
+    probes_per_para: int = 6
+    val_cf_samples: int = 32
     seed: int = 42
 
 
