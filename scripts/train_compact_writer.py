@@ -519,6 +519,12 @@ def main() -> None:
 
     base_model, tokenizer = load_base_model_and_tokenizer(cfg.model, device)
     dcm = DCMModel(base_model, cfg)
+    if cfg.train.init_from:
+        extra = dcm.load_checkpoint(cfg.train.init_from)
+        print(
+            f"[Stage 1] Warm-started from {cfg.train.init_from} (step={extra.get('step', '?')})",
+            flush=True,
+        )
     if cfg.train.student_grad_checkpointing:
         dcm.enable_student_gradient_checkpointing()
 
@@ -535,7 +541,8 @@ def main() -> None:
         div0 = float(dummy_mem.attn_diversity_loss.item()) if dummy_mem.attn_diversity_loss is not None else 0.0
     if cfg.lora.dynamic_rank == 16 and set(cfg.lora.target_modules) == {"self_attn.v_proj", "mlp.up_proj"}:
         assert abs(delta_w_mib - 5.25) < 1e-3, f"Expected 5.25 MiB, got {delta_w_mib:.4f}"
-    assert b0 < 5.0, f"Exploding Step-0 b_norm={b0:.4f} (expected < 5.0)"
+    if not cfg.train.init_from:
+        assert b0 < 5.0, f"Exploding Step-0 b_norm={b0:.4f} (expected < 5.0)"
     assert div0 < 0.5, f"Step-0 slot collapse div={div0:.4f} (expected < 0.5)"
 
     print(
@@ -633,10 +640,11 @@ def main() -> None:
 
     metrics_path = out_dir / "metrics.jsonl"
     best_delta_f1 = -1e9
+    best_synth_em = -1.0
     cached_baselines: Optional[dict[str, Any]] = None
 
-    def run_and_log_eval(step_idx: int) -> None:
-        nonlocal cached_baselines, best_delta_f1
+    def run_and_log_eval(step_idx: int) -> dict[str, Any]:
+        nonlocal cached_baselines, best_delta_f1, best_synth_em
         t_eval = time.time()
         rep, cached_baselines = evaluate_unseen_val(
             dcm=dcm,
@@ -673,6 +681,11 @@ def main() -> None:
             best_delta_f1 = rep["delta_f1_pp"]
             dcm.save_checkpoint(out_dir / "best.pt", extra={"step": step_idx, "eval": rep})
             print(f"[Checkpoint] New best.pt saved at step={step_idx} (DCM-Swp={best_delta_f1:+.1f}pp)", flush=True)
+        if step_idx > 0 and syn_rec["dcm"]["em"] > best_synth_em:
+            best_synth_em = syn_rec["dcm"]["em"]
+            dcm.save_checkpoint(out_dir / "best_synth.pt", extra={"step": step_idx, "eval": rep})
+            print(f"[Checkpoint] New best_synth.pt saved at step={step_idx} (Synth EM={best_synth_em:.1f}%)", flush=True)
+        return rep
 
     run_and_log_eval(0)
 
@@ -700,15 +713,20 @@ def main() -> None:
         step_a = 0.0
         step_cf = 0.0
 
-        synth_prob = 0.75 if step <= 200 else 0.15
+        synth_prob = float(cfg.data.synthetic_ratio)
 
         for _ in range(cfg.train.grad_accum_steps):
             eps: list[MultiChunkEpisode] = []
             cf_hits = 0
             for _b in range(cfg.train.batch_size):
                 if train_mix_rng.random() < synth_prob:
-                    if step <= 200 and train_mix_rng.random() < 0.5:
-                        facts_cnt, dist_cnt = 2, 1
+                    if synth_prob >= 0.99:
+                        if step <= 300:
+                            facts_cnt, dist_cnt = 2, 1
+                        elif train_mix_rng.random() < 0.5:
+                            facts_cnt, dist_cnt = 2, 1
+                        else:
+                            facts_cnt, dist_cnt = 4, 2
                     else:
                         facts_cnt, dist_cnt = 4, 2
                     ep = sample_synthetic_n1_episode(
@@ -818,7 +836,17 @@ def main() -> None:
             t_log = time.time()
 
         if step % cfg.train.eval_every == 0:
-            run_and_log_eval(step)
+            rep = run_and_log_eval(step)
+            if (
+                cfg.data.synthetic_ratio >= 0.99
+                and rep["synthetic"]["dcm"]["em"] >= 75.0
+                and rep["synthetic"]["swapped"]["em"] < 5.0
+            ):
+                print(
+                    "[EarlyStop] Copy circuit ignited (Synth EM >= 75%, Swp < 5%). Stopping Stage 1A cleanly.",
+                    flush=True,
+                )
+                break
 
 
 if __name__ == "__main__":
