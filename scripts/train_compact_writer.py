@@ -18,6 +18,7 @@ from dcm.data.dense_probes import (
     OnlineSquadDenseSampler,
     build_unique_squad_episodes,
     build_val_cf_probes,
+    sample_synthetic_n1_episode,
 )
 from dcm.data.multi_chunk import DCMMultiChunkCollator, EpisodeQA, MultiChunkEpisode
 from dcm.data.natural_episodes import (
@@ -333,12 +334,13 @@ def evaluate_unseen_val(
     tokenizer: Any,
     val_episodes: list[MultiChunkEpisode],
     cf_probes: list[dict[str, Any]],
+    synth_episodes: list[MultiChunkEpisode],
     max_chunk_tokens: int,
     max_new_tokens: int,
     device: torch.device,
     cached_baselines: Optional[dict[str, Any]] = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Evaluate single-pass CompactHyperMemoryWriter on unseen SQuAD val + unseen CF."""
+    """Evaluate single-pass CompactHyperMemoryWriter on unseen SQuAD val + CF + Synthetic."""
     was_training = dcm.training
     dcm.eval()
     pad_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else tokenizer.eos_token_id
@@ -442,6 +444,33 @@ def evaluate_unseen_val(
             cf_f1_old += compute_token_f1(pred_txt, p["gold_orig"])
 
     n_cf = len(cf_probes)
+
+    # Suite 3: 16 unseen val synthetic N=1 copy catalyst episodes
+    synth_mems: list[DynamicMemoryState] = []
+    for start in range(0, len(synth_episodes), 8):
+        sub_chunks = [ep.chunks[0] for ep in synth_episodes[start : start + 8]]
+        seqs = [tokenizer.encode(c, add_special_tokens=False)[:max_chunk_tokens] for c in sub_chunks]
+        c_ids, c_mask = _pad_sequences(seqs, pad_id, left_pad=False)
+        mem_batch = dcm.write_memory(c_ids.to(device), c_mask.to(device), prev_memory=None)
+        for b in range(len(sub_chunks)):
+            synth_mems.append(_slice_single_memory(mem_batch, b))
+
+    synth_dcm_stats: list[dict[str, Any]] = []
+    synth_swp_stats: list[dict[str, Any]] = []
+    n_synth = len(synth_episodes)
+    for i, ep in enumerate(synth_episodes):
+        items = [(None, qa) for qa in ep.final_qas]
+        synth_dcm_stats.append(
+            _eval_qa_with_memory(dcm, tokenizer, items, synth_mems[i], device, max_new_tokens=max_new_tokens)
+        )
+        synth_swp_stats.append(
+            _eval_qa_with_memory(
+                dcm, tokenizer, items, synth_mems[(i + 1) % n_synth], device, max_new_tokens=max_new_tokens
+            )
+        )
+    synth_dcm_agg = _aggregate(synth_dcm_stats)
+    synth_swp_agg = _aggregate(synth_swp_stats)
+
     report = {
         "teacher": cached_baselines["teacher"],
         "empty": empty_agg,
@@ -452,6 +481,11 @@ def evaluate_unseen_val(
         "tok0_top1_ratio": dcm_agg["tok0_top1"] / max(0.01, swp_agg["tok0_top1"]),
         "eval_b_norm": sum(b_norms) / max(1, len(b_norms)),
         "eval_a_norm": sum(a_norms) / max(1, len(a_norms)),
+        "synthetic": {
+            "dcm": synth_dcm_agg,
+            "swapped": synth_swp_agg,
+            "delta_em_pp": synth_dcm_agg["em"] - synth_swp_agg["em"],
+        },
         "cf": {
             "empty_orig_nll": cached_baselines["cf_empty_orig_nll"],
             "empty_cf_nll": cached_baselines["cf_empty_cf_nll"],
@@ -542,10 +576,16 @@ def main() -> None:
     val_cf_probes = build_val_cf_probes(
         cf_pool, seed=cfg.data.seed, max_probes=cfg.data.val_cf_samples or 32
     )
+    synth_val_rng = random.Random(cfg.data.seed + 53_000)
+    synth_val_episodes = [
+        sample_synthetic_n1_episode("val", synth_val_rng, probes_per_para=4)
+        for _ in range(16)
+    ]
     total_val_qas = sum(len(ep.final_qas) for ep in val_episodes)
     print(
         f"[Data] Train unique paras={len(sampler.paras)} (zero title overlap with val={len(val_titles)}) | "
-        f"Val N=1={len(val_episodes)} paras ({total_val_qas} QAs), Val CF={len(val_cf_probes)} probes",
+        f"Val N=1={len(val_episodes)} paras ({total_val_qas} QAs), Val CF={len(val_cf_probes)}, "
+        f"Val Synth={len(synth_val_episodes)} eps ({sum(len(e.final_qas) for e in synth_val_episodes)} QAs)",
         flush=True,
     )
 
@@ -561,7 +601,7 @@ def main() -> None:
         "b_log_scales",
         "a_log_scales",
         "layer_a_scale_deltas",
-        "a_direct_scales",
+        "a_hyper_scales",
         "pos_logit_mu",
         "pos_log_sigma",
     )
@@ -595,6 +635,7 @@ def main() -> None:
             tokenizer=tokenizer,
             val_episodes=val_episodes,
             cf_probes=val_cf_probes,
+            synth_episodes=synth_val_episodes,
             max_chunk_tokens=cfg.data.max_chunk_tokens,
             max_new_tokens=cfg.train.max_new_tokens,
             device=device,
@@ -605,12 +646,14 @@ def main() -> None:
         d_rec = rep["dcm"]
         s_rec = rep["swapped"]
         cf_rec = rep["cf"]
+        syn_rec = rep["synthetic"]
         print(
             f"[EVAL step={step_idx}] ({time.time() - t_eval:.1f}s) | "
             f"Teacher F1={t_rec['f1']:.1f}% | Empty F1={e_rec['f1']:.1f}% | "
             f"DCM F1={d_rec['f1']:.1f}% EM={d_rec['em']:.1f}% all={d_rec['nll_all']:.3f} top1={d_rec['tok0_top1']:.1f}% | "
             f"Swp F1={s_rec['f1']:.1f}% all={s_rec['nll_all']:.3f} | "
             f"DCM-Swp={rep['delta_f1_pp']:+.1f}pp (top1_x={rep['tok0_top1_ratio']:.2f}x) | "
+            f"Synth EM={syn_rec['dcm']['em']:.1f}% (Swp={syn_rec['swapped']['em']:.1f}%) | "
             f"CF P(new>old)={cf_rec['p_new_gt_old_all']:.1f}% F1_cf={cf_rec['f1_cf']:.1f}% F1_orig={cf_rec['f1_orig']:.1f}%",
             flush=True,
         )
@@ -636,6 +679,8 @@ def main() -> None:
     acc_cf_frac = 0.0
     t_log = time.time()
 
+    train_mix_rng = random.Random(cfg.train.seed + 71_000)
+
     for step in range(1, cfg.train.max_steps + 1):
         optimizer.zero_grad(set_to_none=True)
         step_loss = 0.0
@@ -651,7 +696,13 @@ def main() -> None:
             eps: list[MultiChunkEpisode] = []
             cf_hits = 0
             for _b in range(cfg.train.batch_size):
-                ep, did_cf = sampler.sample_episode()
+                if train_mix_rng.random() < 0.20:
+                    ep = sample_synthetic_n1_episode(
+                        "train", train_mix_rng, probes_per_para=cfg.data.probes_per_para
+                    )
+                    did_cf = False
+                else:
+                    ep, did_cf = sampler.sample_episode()
                 eps.append(ep)
                 cf_hits += int(did_cf)
             batch = collator(eps)

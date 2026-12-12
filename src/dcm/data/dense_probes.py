@@ -13,6 +13,7 @@ from dcm.data.natural_episodes import (
     normalize_squad_answer,
     window_paragraph_around_span,
 )
+from dcm.data.synthetic import SPLIT_POOLS, _build_easy_chunk_group
 
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
 _NUMBER_YEAR_RE = re.compile(
@@ -501,3 +502,39 @@ class OnlineSquadDenseSampler:
             source="squad_dense",
         )
         return ep, did_cf
+
+
+def sample_synthetic_n1_episode(
+    split: str,
+    rng: random.Random,
+    probes_per_para: int = 6,
+) -> MultiChunkEpisode:
+    """Sample a split-disjoint single-chunk synthetic KV copy episode."""
+    if split not in SPLIT_POOLS:
+        raise ValueError(f"Unknown split {split!r}")
+    grp = _build_easy_chunk_group(
+        rng=rng,
+        pool=SPLIT_POOLS[split],
+        facts_per_chunk=4,
+        questions_per_chunk=probes_per_para,
+        distractor_count=2,
+    )
+    sys_prompt = EXTRACTIVE_SYSTEM_PROMPTS[0]
+    qas = [
+        EpisodeQA(
+            question=q,
+            answer=a,
+            task_type=t_type,
+            source_chunk=0,
+            eval_chunk=1,
+            system_prompt=sys_prompt,
+            use_qa_header=True,
+        )
+        for q, a, t_type in grp.qas
+    ]
+    return MultiChunkEpisode(
+        chunks=[grp.chunk_text],
+        intermediate_qas=[],
+        final_qas=qas,
+        source=f"synth_{split}",
+    )

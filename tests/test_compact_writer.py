@@ -110,6 +110,28 @@ class TestCompactHyperMemoryWriter(unittest.TestCase):
         self.assertLess(float(mem1.attn_diversity_loss.item()), 0.5)
         self.assertEqual(len(mem1.layers), len(specs))
 
+        # Verify A and B are genuinely chunk-specific at Step 0 (no constant leak)
+        cos_a_vals = [
+            float(
+                torch.nn.functional.cosine_similarity(
+                    st.A[0].reshape(-1), st.A[1].reshape(-1), dim=0
+                ).item()
+            )
+            for st in mem1.layers.values()
+        ]
+        cos_b_vals = [
+            float(
+                torch.nn.functional.cosine_similarity(
+                    st.B[0].reshape(-1), st.B[1].reshape(-1), dim=0
+                ).item()
+            )
+            for st in mem1.layers.values()
+        ]
+        mean_cos_a = sum(cos_a_vals) / len(cos_a_vals)
+        mean_cos_b = sum(cos_b_vals) / len(cos_b_vals)
+        self.assertLess(abs(mean_cos_a), 0.35)
+        self.assertLess(abs(mean_cos_b), 0.35)
+
         # Check exact A/B shapes and BF16 byte accounting
         mem1_bf16 = mem1.to(dtype=torch.bfloat16)
         expected_elems = bsz * num_layers * (rank * hidden_size + hidden_size * rank + rank * hidden_size + inter_size * rank)

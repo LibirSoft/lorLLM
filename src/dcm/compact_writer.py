@@ -139,7 +139,6 @@ class CompactHyperMemoryWriter(nn.Module):
         # Target-conditioned orthogonal queries + learnable positional anchors
         q_init = torch.empty(dynamic_rank, self.writer_dim, dtype=torch.float32)
         nn.init.orthogonal_(q_init)
-        q_init = q_init * math.sqrt(self.writer_dim)
         self.base_queries = nn.Parameter(
             q_init.view(1, 1, dynamic_rank, self.writer_dim)
         )
@@ -182,6 +181,7 @@ class CompactHyperMemoryWriter(nn.Module):
         self.val_k_proj = nn.Linear(self.writer_dim, self.attn_dim)
         self.v_last_norm = nn.LayerNorm(hidden_size)
         self.v_layer_norm = nn.LayerNorm(hidden_size)
+        self.v_bidir_norm = nn.LayerNorm(self.writer_dim)
 
         # Grouped output heads by (suffix, in_features, out_features) + per-layer FiLM
         self._group_specs: list[tuple[str, int, int, list[int]]] = []
@@ -190,7 +190,7 @@ class CompactHyperMemoryWriter(nn.Module):
             grouped_indices[(spec.suffix, spec.in_features, spec.out_features)].append(idx)
 
         self.a_heads = nn.ModuleDict()
-        self.a_direct_scales = nn.ParameterDict()
+        self.a_hyper_scales = nn.ParameterDict()
         self.a_log_scales = nn.ParameterDict()
         self.layer_a_scale_deltas = nn.ParameterDict()
         self.b_heads = nn.ModuleDict()
@@ -209,8 +209,8 @@ class CompactHyperMemoryWriter(nn.Module):
             nn.init.zeros_(a_proj.bias)
             self.a_heads[head_key] = a_proj
 
-            self.a_direct_scales[head_key] = nn.Parameter(
-                torch.tensor(float(writer_cfg.direct_key_scale_init), dtype=torch.float32)
+            self.a_hyper_scales[head_key] = nn.Parameter(
+                torch.tensor(0.1, dtype=torch.float32)
             )
             self.a_log_scales[head_key] = nn.Parameter(
                 torch.tensor(0.0, dtype=torch.float32)
@@ -235,7 +235,7 @@ class CompactHyperMemoryWriter(nn.Module):
                 torch.zeros(1, num_grp, 1, out_feat, dtype=torch.float32)
             )
             self.b_log_scales[head_key] = nn.Parameter(
-                torch.full((1, num_grp, dynamic_rank, 1), math.log(0.08), dtype=torch.float32)
+                torch.full((1, num_grp, dynamic_rank, 1), math.log(0.06), dtype=torch.float32)
             )
 
         layer_ids = [
@@ -375,6 +375,9 @@ class CompactHyperMemoryWriter(nn.Module):
         V_direct_layer = self.v_layer_norm(
             torch.einsum("bnrt,bntd->bnrd", val_attn_w, X_in)
         )
+        V_bidir = self.v_bidir_norm(
+            torch.einsum("bnrt,btd->bnrd", val_attn_w, c_bidir)
+        )
 
         next_layers: dict[str, DynamicLayerState] = {}
         for head_key, in_feat, _out_feat, indices in self._group_specs:
@@ -382,15 +385,19 @@ class CompactHyperMemoryWriter(nn.Module):
             s_grp = s_t.index_select(1, idx_tensor)
             v_last_grp = V_direct_last.index_select(1, idx_tensor)
             v_layer_grp = V_direct_layer.index_select(1, idx_tensor)
+            v_bidir_grp = V_bidir.index_select(1, idx_tensor)
 
-            a_hyper = self.a_heads[head_key](s_grp)
+            a_hyp_unit = F.normalize(self.a_heads[head_key](s_grp), p=2, dim=-1, eps=1e-6)
             if in_feat == self.hidden_size:
-                a_dir_grp = F.normalize(
+                a_dir_unit = F.normalize(
                     A_direct.index_select(1, idx_tensor), p=2, dim=-1, eps=1e-6
                 )
-                a_raw = self.a_direct_scales[head_key] * a_dir_grp + a_hyper
+                a_raw = (
+                    a_dir_unit
+                    + self.a_hyper_scales[head_key].clamp(-1.0, 1.0) * a_hyp_unit
+                )
             else:
-                a_raw = a_hyper
+                a_raw = a_hyp_unit
 
             log_scale = (
                 self.a_log_scales[head_key].view(1, 1, 1, 1)
@@ -401,13 +408,13 @@ class CompactHyperMemoryWriter(nn.Module):
             a_chunk = a_chunk_unit * a_scale
 
             b_raw = (1.0 + self.b_film_gamma[head_key]) * (
-                self.b_heads[head_key](s_grp)
+                self.b_heads[head_key](v_bidir_grp)
                 + self.val_last_projs[head_key](v_last_grp)
                 + self.val_layer_projs[head_key](v_layer_grp)
             )
             b_unit = F.normalize(b_raw, p=2, dim=-1, eps=1e-6)
             b_scale = torch.exp(
-                self.b_log_scales[head_key].clamp(math.log(0.01), math.log(1.25))
+                self.b_log_scales[head_key].clamp(math.log(0.01), math.log(1.5))
             )
             b_chunk = (b_unit * b_scale).transpose(-1, -2)  # (B, G, out_features, r)
 
