@@ -491,6 +491,21 @@ def _compute_neg_kl_loss(
     )
 
 
+def _cat_memories_eval(mems: Sequence[DynamicMemoryState], device: torch.device) -> DynamicMemoryState:
+    first = mems[0]
+    return DynamicMemoryState(
+        layers={
+            name: DynamicLayerState(
+                B=torch.cat([m.layers[name].B for m in mems], dim=0).to(device=device, dtype=torch.bfloat16),
+                A=torch.cat([m.layers[name].A for m in mems], dim=0).to(device=device, dtype=torch.bfloat16)
+                if first.layers[name].A is not None
+                else None,
+            )
+            for name in first.layers
+        }
+    )
+
+
 @torch.no_grad()
 def _eval_qas_batch(
     dcm: DCMModel,
@@ -499,92 +514,95 @@ def _eval_qas_batch(
     device: torch.device,
     max_query_tokens: int = 224,
     max_new_tokens: int = 24,
-    eval_batch_size: int = 8,
+    eval_batch_size: int = 16,
 ) -> dict[str, Any]:
-    """Evaluate QAs where each item carries its (possibly per-item) memory slice (batch=1)."""
+    """Evaluate QAs with full batching even when each item has its own memory slice."""
     pad_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else tokenizer.eos_token_id
     eos_id = tokenizer.eos_token_id
     sys_default = EXTRACTIVE_SYSTEM_PROMPTS[0]
 
-    # Group by identical memory object id so batched eval stays fast
-    groups: dict[int, list[tuple[int, EpisodeQA, Optional[DynamicMemoryState]]]] = {}
-    for idx, (qa, mem) in enumerate(items):
-        groups.setdefault(id(mem) if mem is not None else 0, []).append((idx, qa, mem))
-
+    results: list[dict[str, Any]] = []
+    # Partition into mem is None vs mem is not None (preserving original order via idx map)
+    null_items = [(i, qa) for i, (qa, m) in enumerate(items) if m is None]
+    mem_items = [(i, qa, m) for i, (qa, m) in enumerate(items) if m is not None]
     per_idx_res: dict[int, dict[str, Any]] = {}
-    for _, grp in groups.items():
-        mem0 = grp[0][2]
-        mem_dev = mem0.to(device=device, dtype=torch.bfloat16) if mem0 is not None else None
+
+    def _run_chunk(sub_pairs: list[tuple[int, EpisodeQA]], mem_batch: Optional[DynamicMemoryState]) -> None:
+        seqs: list[list[int]] = []
+        lbls: list[list[int]] = []
+        prompts: list[list[int]] = []
+        for _, qa in sub_pairs:
+            ans_ids = tokenizer.encode(qa.answer.strip(), add_special_tokens=False)
+            if eos_id is not None:
+                ans_ids = ans_ids + [eos_id]
+            p_str = format_chat_prompt(
+                tokenizer,
+                f"Question:\n{qa.question}",
+                enable_thinking=False,
+                system_prompt=qa.system_prompt or sys_default,
+            )
+            p_ids = tokenizer.encode(p_str, add_special_tokens=False)
+            max_p = max(1, max_query_tokens - len(ans_ids))
+            if len(p_ids) > max_p:
+                p_ids = p_ids[-max_p:]
+            seqs.append(p_ids + ans_ids)
+            lbls.append([-100] * len(p_ids) + ans_ids)
+            prompts.append(p_ids)
+
+        in_ids, in_mask = _pad_sequences(seqs, pad_id, left_pad=False)
+        in_lbls, _ = _pad_sequences(lbls, -100, left_pad=False)
+        gen_ids, gen_mask = _pad_sequences(prompts, pad_id, left_pad=True)
+
         ctx_mgr = (
             dcm.manager.base_only()
-            if mem_dev is None
-            else dcm.manager.with_memory(mem_dev, enable_static=False)
+            if mem_batch is None
+            else dcm.manager.with_memory(mem_batch, enable_static=False)
         )
         with ctx_mgr:
-            for start in range(0, len(grp), eval_batch_size):
-                sub = grp[start : start + eval_batch_size]
-                seqs: list[list[int]] = []
-                lbls: list[list[int]] = []
-                prompts: list[list[int]] = []
-                for _, qa, _ in sub:
-                    ans_ids = tokenizer.encode(qa.answer.strip(), add_special_tokens=False)
-                    if eos_id is not None:
-                        ans_ids = ans_ids + [eos_id]
-                    p_str = format_chat_prompt(
-                        tokenizer,
-                        f"Question:\n{qa.question}",
-                        enable_thinking=False,
-                        system_prompt=qa.system_prompt or sys_default,
-                    )
-                    p_ids = tokenizer.encode(p_str, add_special_tokens=False)
-                    max_p = max(1, max_query_tokens - len(ans_ids))
-                    if len(p_ids) > max_p:
-                        p_ids = p_ids[-max_p:]
-                    seqs.append(p_ids + ans_ids)
-                    lbls.append([-100] * len(p_ids) + ans_ids)
-                    prompts.append(p_ids)
+            out = dcm.base_model(
+                input_ids=in_ids.to(device), attention_mask=in_mask.to(device), use_cache=False
+            )
+            shift_logits = out.logits[:, :-1, :]
+            shift_labels = in_lbls[:, 1:].to(device)
+            gen_out = dcm.base_model.generate(
+                input_ids=gen_ids.to(device),
+                attention_mask=gen_mask.to(device),
+                max_new_tokens=max_new_tokens,
+                do_sample=False,
+                use_cache=True,
+                eos_token_id=eos_id,
+                pad_token_id=pad_id,
+            )
+        preds = gen_out[:, gen_ids.shape[1] :]
+        for b, (orig_i, qa) in enumerate(sub_pairs):
+            vm = shift_labels[b] != -100
+            vl = shift_logits[b][vm].float()
+            vt = shift_labels[b][vm]
+            losses = F.cross_entropy(vl, vt, reduction="none")
+            pred_txt = tokenizer.decode(preds[b], skip_special_tokens=True)
+            alts = qa.alt_answers if qa.alt_answers else (qa.answer,)
+            f1 = max_metric_over_golds(compute_token_f1, pred_txt, alts)
+            em = max_metric_over_golds(compute_em, pred_txt, alts)
+            stale_em = compute_em(pred_txt, qa.old_answer) if qa.old_answer else 0.0
+            per_idx_res[orig_i] = {
+                "nll_sum": float(losses.sum().item()),
+                "tok_cnt": int(vt.numel()),
+                "tok0_hit": float((vl[0].argmax(dim=-1) == vt[0]).item()),
+                "f1": f1,
+                "em": em,
+                "stale_em": stale_em,
+                "pred": pred_txt,
+                "source_chunk": qa.source_chunk,
+                "task_type": qa.task_type,
+            }
 
-                in_ids, in_mask = _pad_sequences(seqs, pad_id, left_pad=False)
-                in_lbls, _ = _pad_sequences(lbls, -100, left_pad=False)
-                gen_ids, gen_mask = _pad_sequences(prompts, pad_id, left_pad=True)
+    for start in range(0, len(null_items), eval_batch_size):
+        _run_chunk(null_items[start : start + eval_batch_size], None)
 
-                out = dcm.base_model(
-                    input_ids=in_ids.to(device), attention_mask=in_mask.to(device), use_cache=False
-                )
-                shift_logits = out.logits[:, :-1, :]
-                shift_labels = in_lbls[:, 1:].to(device)
-
-                gen_out = dcm.base_model.generate(
-                    input_ids=gen_ids.to(device),
-                    attention_mask=gen_mask.to(device),
-                    max_new_tokens=max_new_tokens,
-                    do_sample=False,
-                    use_cache=True,
-                    eos_token_id=eos_id,
-                    pad_token_id=pad_id,
-                )
-                preds = gen_out[:, gen_ids.shape[1] :]
-                for b, (orig_i, qa, _) in enumerate(sub):
-                    vm = shift_labels[b] != -100
-                    vl = shift_logits[b][vm].float()
-                    vt = shift_labels[b][vm]
-                    losses = F.cross_entropy(vl, vt, reduction="none")
-                    pred_txt = tokenizer.decode(preds[b], skip_special_tokens=True)
-                    alts = qa.alt_answers if qa.alt_answers else (qa.answer,)
-                    f1 = max_metric_over_golds(compute_token_f1, pred_txt, alts)
-                    em = max_metric_over_golds(compute_em, pred_txt, alts)
-                    stale_em = compute_em(pred_txt, qa.old_answer) if qa.old_answer else 0.0
-                    per_idx_res[orig_i] = {
-                        "nll_sum": float(losses.sum().item()),
-                        "tok_cnt": int(vt.numel()),
-                        "tok0_hit": float((vl[0].argmax(dim=-1) == vt[0]).item()),
-                        "f1": f1,
-                        "em": em,
-                        "stale_em": stale_em,
-                        "pred": pred_txt,
-                        "source_chunk": qa.source_chunk,
-                        "task_type": qa.task_type,
-                    }
+    for start in range(0, len(mem_items), eval_batch_size):
+        sub = mem_items[start : start + eval_batch_size]
+        mem_batch = _cat_memories_eval([m for _, _, m in sub], device)
+        _run_chunk([(i, qa) for i, qa, _ in sub], mem_batch)
 
     ordered = [per_idx_res[i] for i in range(len(items))]
     n = max(1, len(ordered))
@@ -596,6 +614,48 @@ def _eval_qas_batch(
         "tok0_top1": 100.0 * sum(r["tok0_hit"] for r in ordered) / n,
         "rows": ordered,
     }
+
+
+def _split_batched_memory(mem: DynamicMemoryState, bsz: int) -> list[DynamicMemoryState]:
+    return [
+        DynamicMemoryState(
+            layers={
+                name: DynamicLayerState(
+                    B=st.B[b : b + 1],
+                    A=st.A[b : b + 1] if st.A is not None else None,
+                    K_bank=st.K_bank[b : b + 1] if st.K_bank is not None else None,
+                    V_raw=st.V_raw[b : b + 1] if st.V_raw is not None else None,
+                )
+                for name, st in mem.layers.items()
+            }
+        )
+        for b in range(bsz)
+    ]
+
+
+@torch.no_grad()
+def _write_episodes_batch(
+    dcm: DCMModel,
+    tokenizer: Any,
+    chunks_list: Sequence[Sequence[str]],
+    max_chunk_tokens: int,
+    device: torch.device,
+    batch_size: int = 8,
+) -> list[DynamicMemoryState]:
+    """Write uniform-length chunk lists in parallel batches of episodes."""
+    if not chunks_list:
+        return []
+    out: list[DynamicMemoryState] = []
+    for start in range(0, len(chunks_list), batch_size):
+        sub = chunks_list[start : start + batch_size]
+        n_c = len(sub[0])
+        mem: Optional[DynamicMemoryState] = None
+        for ci in range(n_c):
+            c_ids, c_mask = _tokenize_chunks([ep[ci] for ep in sub], tokenizer, max_chunk_tokens, device)
+            mem = dcm.write_memory(c_ids, c_mask, prev_memory=mem)
+        assert mem is not None
+        out.extend(_split_batched_memory(mem, len(sub)))
+    return out
 
 
 @torch.no_grad()
@@ -635,10 +695,9 @@ def evaluate_stage2(
 
     # 1. N=1 SQuAD (123 QAs) + Swapped (empty harm check)
     n1_eps = suites["val_n1"]
-    n1_mems = [
-        _write_episode_memory(dcm, tokenizer, ep.chunks, max_chunk_tokens, device)
-        for ep in n1_eps
-    ]
+    n1_mems = _write_episodes_batch(
+        dcm, tokenizer, [ep.chunks for ep in n1_eps], max_chunk_tokens, device, batch_size=8
+    )
     if "n1_empty" not in cached_baselines:
         cached_baselines["n1_empty"] = _eval_qas_batch(
             dcm,
@@ -673,10 +732,9 @@ def evaluate_stage2(
 
     for k_name, n_chunks in (("n2", 2), ("n4", 4), ("n8", 8)):
         eps_k: list[Stage2Episode] = suites[f"val_{k_name}"]
-        mems_k = [
-            _write_episode_memory(dcm, tokenizer, s2.episode.chunks, max_chunk_tokens, device)
-            for s2 in eps_k
-        ]
+        mems_k = _write_episodes_batch(
+            dcm, tokenizer, [s2.episode.chunks for s2 in eps_k], max_chunk_tokens, device, batch_size=8
+        )
         if k_name == "n4":
             n4_eps, n4_mems = eps_k, mems_k
 
@@ -697,16 +755,25 @@ def evaluate_stage2(
         f1_emp = cached_baselines[emp_key]["f1"]
 
         # Solo baseline: write ONLY qa.source_chunk in isolation for exact Retention_N
-        solo_items: list[tuple[EpisodeQA, Optional[DynamicMemoryState]]] = []
-        solo_cache: dict[tuple[int, int], DynamicMemoryState] = {}
+        solo_pairs: list[tuple[int, int, str]] = []
+        seen_solo: set[tuple[int, int]] = set()
         for i, s2 in enumerate(eps_k):
             for qa in s2.episode.final_qas:
                 ck = (i, qa.source_chunk)
-                if ck not in solo_cache:
-                    solo_cache[ck] = _write_episode_memory(
-                        dcm, tokenizer, [s2.episode.chunks[qa.source_chunk]], max_chunk_tokens, device
-                    )
-                solo_items.append((qa, solo_cache[ck]))
+                if ck not in seen_solo:
+                    seen_solo.add(ck)
+                    solo_pairs.append((i, qa.source_chunk, s2.episode.chunks[qa.source_chunk]))
+        solo_mems_list = _write_episodes_batch(
+            dcm, tokenizer, [[txt] for _, _, txt in solo_pairs], max_chunk_tokens, device, batch_size=16
+        )
+        solo_cache = {
+            (i, sc): mem_s for (i, sc, _), mem_s in zip(solo_pairs, solo_mems_list)
+        }
+        solo_items = [
+            (qa, solo_cache[(i, qa.source_chunk)])
+            for i, s2 in enumerate(eps_k)
+            for qa in s2.episode.final_qas
+        ]
         res_solo = _eval_qas_batch(dcm, tokenizer, solo_items, device, max_new_tokens=max_new_tokens)
         f1_solo = res_solo["f1"]
         retention = 100.0 * (res_full["f1"] - f1_emp) / max(1e-3, f1_solo - f1_emp)
@@ -779,10 +846,9 @@ def evaluate_stage2(
 
     # 4. Invented zero-prior check
     inv_eps = suites["val_invented"]
-    inv_mems = [
-        _write_episode_memory(dcm, tokenizer, ep.chunks, max_chunk_tokens, device)
-        for ep in inv_eps
-    ]
+    inv_mems = _write_episodes_batch(
+        dcm, tokenizer, [ep.chunks for ep in inv_eps], max_chunk_tokens, device, batch_size=4
+    )
     inv_res = _eval_qas_batch(
         dcm,
         tokenizer,

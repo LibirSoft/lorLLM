@@ -213,9 +213,22 @@ class Stage2EpisodeSampler:
 
     def sample_n1(self) -> Stage2Episode:
         for _ in range(16):
-            ep, _, neg_qas = self.dense_n1.sample_episode_with_neg()
+            ep, _, sib_neg = self.dense_n1.sample_episode_with_neg()
             if ep is not None:
-                return Stage2Episode(episode=ep, neg_qas=neg_qas, family="squad_n1")
+                if sib_neg is not None:
+                    neg_list = [sib_neg]
+                else:
+                    _, neg_pool = _sample_distinct_squad_paras(
+                        self.squad_src, 1, self.rng
+                    )
+                    neg_list = _make_neg_episode_qas(
+                        neg_pool,
+                        self.rng,
+                        EXTRACTIVE_SYSTEM_PROMPTS[0],
+                        count=1,
+                        num_chunks=1,
+                    )
+                return Stage2Episode(episode=ep, neg_qas=neg_list, family="squad_n1")
         raise RuntimeError("Failed to sample N=1 dense episode after retries.")
 
     def sample_squad_all_chunks(
