@@ -34,12 +34,15 @@ class TargetModuleSpec:
 class DynamicLayerState:
     """Per-layer session memory tensors for a batch of conversations."""
 
-    B: torch.Tensor  # (batch, out_features, r_cur)
+    B: Optional[torch.Tensor]  # (batch, out_features, r_cur)
     A: Optional[torch.Tensor] = None  # (batch, r_cur, in_features)
     K_bank: Optional[torch.Tensor] = None  # (batch, r_cur, in_features) raw unit keys
+    V_raw: Optional[torch.Tensor] = None  # (batch, out_features, r_cur) unclipped persistent values
     usage: Optional[torch.Tensor] = None  # (batch, r_cur) content weights in [0, 1]
     age: Optional[torch.Tensor] = None  # (batch, r_cur) chunk age for tie-break eviction
     E_bank: Optional[torch.Tensor] = None  # (batch, r_cur, erase_key_dim) centered erase keys
+    cand_e: Optional[torch.Tensor] = None  # ephemeral (batch, r_cand, erase_key_dim) for L_match
+    cand_alpha_key: Optional[torch.Tensor] = None  # ephemeral (batch, r_cand, seq_len) for L_match
 
 
 class DynamicMemoryState:
@@ -80,7 +83,8 @@ class DynamicMemoryState:
     def memory_bytes(self) -> int:
         total = 0
         for state in self.layers.values():
-            total += state.B.numel() * state.B.element_size()
+            if state.B is not None:
+                total += state.B.numel() * state.B.element_size()
             if state.A is not None:
                 total += state.A.numel() * state.A.element_size()
         return total
@@ -88,13 +92,44 @@ class DynamicMemoryState:
     def memory_mib(self) -> float:
         return self.memory_bytes() / (1024.0 * 1024.0)
 
+    def persistent_memory_bytes(self) -> int:
+        total = 0
+        for state in self.layers.values():
+            if state.K_bank is not None and state.V_raw is not None:
+                total += state.K_bank.numel() * state.K_bank.element_size()
+                total += state.V_raw.numel() * state.V_raw.element_size()
+            else:
+                if state.B is not None:
+                    total += state.B.numel() * state.B.element_size()
+                if state.A is not None:
+                    total += state.A.numel() * state.A.element_size()
+        return total
+
+    def persistent_memory_mib(self) -> float:
+        return self.persistent_memory_bytes() / (1024.0 * 1024.0)
+
+    def strip_ephemeral(self) -> "DynamicMemoryState":
+        """Return a copy holding ONLY persistent (K_bank, V_raw) tensors."""
+        return DynamicMemoryState(
+            layers={
+                name: DynamicLayerState(
+                    B=None,
+                    A=None,
+                    K_bank=st.K_bank,
+                    V_raw=st.V_raw,
+                )
+                for name, st in self.layers.items()
+            }
+        )
+
     def detach(self) -> "DynamicMemoryState":
         return DynamicMemoryState(
             {
                 name: DynamicLayerState(
-                    B=st.B.detach(),
+                    B=st.B.detach() if st.B is not None else None,
                     A=st.A.detach() if st.A is not None else None,
                     K_bank=st.K_bank.detach() if st.K_bank is not None else None,
+                    V_raw=st.V_raw.detach() if st.V_raw is not None else None,
                     usage=st.usage.detach() if st.usage is not None else None,
                     age=st.age.detach() if st.age is not None else None,
                     E_bank=st.E_bank.detach() if st.E_bank is not None else None,
@@ -144,12 +179,17 @@ class DynamicMemoryState:
         return DynamicMemoryState(
             {
                 name: DynamicLayerState(
-                    B=st.B.to(device=device, dtype=dtype),
+                    B=st.B.to(device=device, dtype=dtype)
+                    if st.B is not None
+                    else None,
                     A=st.A.to(device=device, dtype=dtype)
                     if st.A is not None
                     else None,
                     K_bank=st.K_bank.to(device=device, dtype=dtype)
                     if st.K_bank is not None
+                    else None,
+                    V_raw=st.V_raw.to(device=device, dtype=dtype)
+                    if st.V_raw is not None
                     else None,
                     usage=st.usage.to(device=device, dtype=dtype)
                     if st.usage is not None
@@ -199,12 +239,13 @@ class DynamicMemoryState:
         )
 
     def mean_b_norm(self) -> float:
-        if not self.layers:
-            return 0.0
         norms = [
             st.B.detach().float().norm(dim=(-2, -1)).mean().item()
             for st in self.layers.values()
+            if st.B is not None
         ]
+        if not norms:
+            return 0.0
         return sum(norms) / len(norms)
 
     def mean_usage(self) -> float:
@@ -224,12 +265,17 @@ class DynamicMemoryState:
         return DynamicMemoryState(
             {
                 name: DynamicLayerState(
-                    B=st.B.repeat_interleave(repeats, dim=0),
+                    B=st.B.repeat_interleave(repeats, dim=0)
+                    if st.B is not None
+                    else None,
                     A=st.A.repeat_interleave(repeats, dim=0)
                     if st.A is not None
                     else None,
                     K_bank=st.K_bank.repeat_interleave(repeats, dim=0)
                     if st.K_bank is not None
+                    else None,
+                    V_raw=st.V_raw.repeat_interleave(repeats, dim=0)
+                    if st.V_raw is not None
                     else None,
                     usage=st.usage.repeat_interleave(repeats, dim=0)
                     if st.usage is not None
@@ -263,12 +309,17 @@ class DynamicMemoryState:
         return DynamicMemoryState(
             {
                 name: DynamicLayerState(
-                    B=torch.roll(st.B, shifts=shift, dims=0),
+                    B=torch.roll(st.B, shifts=shift, dims=0)
+                    if st.B is not None
+                    else None,
                     A=torch.roll(st.A, shifts=shift, dims=0)
                     if st.A is not None
                     else None,
                     K_bank=torch.roll(st.K_bank, shifts=shift, dims=0)
                     if st.K_bank is not None
+                    else None,
+                    V_raw=torch.roll(st.V_raw, shifts=shift, dims=0)
+                    if st.V_raw is not None
                     else None,
                     usage=torch.roll(st.usage, shifts=shift, dims=0)
                     if st.usage is not None

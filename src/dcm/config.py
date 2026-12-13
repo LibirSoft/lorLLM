@@ -90,6 +90,15 @@ class WriterConfig:
     retain_gate_bias_init: float = 1.0
     use_target_outputs: bool = False
     val_base_skip_init: float = 0.25
+    selection_temp_start: float = 0.30
+    selection_temp_end: float = 0.08
+    diversity_beta_v: float = 0.10
+    diversity_beta_up: float = 0.05
+    selection_noise_std: float = 0.02
+    selection_noise_steps: int = 300
+    update_v_theta_init: float = 0.85
+    update_v_tau_init: float = 8.0
+    importance_hidden_dim: int = 128
 
 
 @dataclass
@@ -169,6 +178,13 @@ class TrainConfig:
     stage1_steps: int = 0
     lambda_neg_kl: float = 0.0
     neg_query_count: int = 2
+    lr_pretrained_writer: Optional[float] = None
+    lr_new_heads: Optional[float] = None
+    freeze_pretrained_steps: int = 0
+    lambda_match: float = 0.0
+    lambda_neighbor: float = 0.0
+    bptt_k: int = 0
+    neg_kl_full_vocab: bool = True
 
 
 @dataclass
