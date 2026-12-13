@@ -23,6 +23,7 @@ class LoRAConfig:
     dynamic_rank: int = 16
     dynamic_alpha: float = 16.0
     dynamic_mode: str = "fixed_a"  # "fixed_a" or "dynamic_ab"
+    dynamic_rank_by_module: Optional[dict[str, int]] = None
 
 
 @dataclass
@@ -166,6 +167,8 @@ class TrainConfig:
     kd_gold_prob_threshold: Optional[float] = None
     early_span_weighting: bool = False
     stage1_steps: int = 0
+    lambda_neg_kl: float = 0.0
+    neg_query_count: int = 2
 
 
 @dataclass

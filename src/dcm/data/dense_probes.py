@@ -280,6 +280,7 @@ class OnlineSquadDenseSampler:
         self.rng = random.Random(seed + 11_000)
 
         self.paras: list[tuple[str, dict[str, Any]]] = []
+        self.article_paras: dict[str, list[dict[str, Any]]] = {}
         self.digit_cands: list[tuple[str, str]] = []
         self.text_cands: list[tuple[str, str]] = []
         seen_ans: set[tuple[str, str]] = set()
@@ -290,6 +291,7 @@ class OnlineSquadDenseSampler:
                 if not para["qas"]:
                     continue
                 self.paras.append((title, para))
+                self.article_paras.setdefault(title, []).append(para)
                 for qa in para["qas"]:
                     ans = str(qa["answer"]).strip()
                     if len(ans) < 2 or len(ans.split()) > 6 or not normalize_squad_answer(ans):
@@ -331,14 +333,52 @@ class OnlineSquadDenseSampler:
                 return cand_ans
         return None
 
+    def sample_sibling_negative_qa(
+        self, title: str, exclude_context: str
+    ) -> Optional[EpisodeQA]:
+        """Return an extractive QA from another paragraph of the same Wikipedia article."""
+        sibs = [
+            p
+            for p in self.article_paras.get(title, [])
+            if p.get("context") != exclude_context and p.get("qas")
+        ]
+        if not sibs:
+            return None
+        sib = self.rng.choice(sibs)
+        qa = self.rng.choice(sib["qas"])
+        ans = str(qa["answer"]).strip()
+        q_str = str(qa["question"]).strip()
+        if not q_str or not ans:
+            return None
+        return EpisodeQA(
+            question=q_str,
+            answer=ans,
+            task_type="neg_sibling",
+            source_chunk=0,
+            eval_chunk=1,
+            system_prompt=EXTRACTIVE_SYSTEM_PROMPTS[0],
+            use_qa_header=True,
+        )
+
     def sample_episode(self) -> tuple[MultiChunkEpisode, bool]:
         for _ in range(16):
-            ep, did_cf = self._sample_once()
+            ep, did_cf, _ = self._sample_once()
             if ep is not None:
                 return ep, did_cf
         raise RuntimeError("Failed to build a non-empty dense SQuAD training episode.")
 
-    def _sample_once(self) -> tuple[Optional[MultiChunkEpisode], bool]:
+    def sample_episode_with_neg(
+        self,
+    ) -> tuple[MultiChunkEpisode, bool, Optional[EpisodeQA]]:
+        for _ in range(16):
+            ep, did_cf, sib_qa = self._sample_once()
+            if ep is not None:
+                return ep, did_cf, sib_qa
+        raise RuntimeError("Failed to build a non-empty dense SQuAD training episode.")
+
+    def _sample_once(
+        self,
+    ) -> tuple[Optional[MultiChunkEpisode], bool, Optional[EpisodeQA]]:
         title, para = self._next_para()
         qas = list(para["qas"])
         self.rng.shuffle(qas)
@@ -494,7 +534,7 @@ class OnlineSquadDenseSampler:
 
         # Fallback if a short paragraph yields < probes_per_para total probes
         if not probes and not real_pool:
-            return None, False
+            return None, False, None
         while len(probes) < self.probes_per_para:
             src = probes if probes else real_pool
             probes.append(src[len(probes) % len(src)])
@@ -506,7 +546,8 @@ class OnlineSquadDenseSampler:
             final_qas=probes,
             source="squad_dense",
         )
-        return ep, did_cf
+        sib_neg_qa = self.sample_sibling_negative_qa(title, para["context"])
+        return ep, did_cf, sib_neg_qa
 
 
 def sample_synthetic_n1_episode(

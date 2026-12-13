@@ -27,6 +27,7 @@ class TargetModuleSpec:
     suffix: str
     in_features: int
     out_features: int
+    dynamic_rank: int = 0
 
 
 @dataclass
@@ -389,6 +390,7 @@ class DynamicLoRALinear(nn.Module):
         module_name: str,
         lora_cfg: LoRAConfig,
         manager: DynamicLoRAManager,
+        dynamic_rank_override: Optional[int] = None,
     ) -> None:
         super().__init__()
         if lora_cfg.dynamic_mode not in {"fixed_a", "dynamic_ab"}:
@@ -402,7 +404,7 @@ class DynamicLoRALinear(nn.Module):
         self.in_features = base_layer.in_features
         self.out_features = base_layer.out_features
         self.static_rank = lora_cfg.static_rank
-        self.dynamic_rank = lora_cfg.dynamic_rank
+        self.dynamic_rank = int(dynamic_rank_override or lora_cfg.dynamic_rank)
         self.dynamic_mode = lora_cfg.dynamic_mode
         self.manager = manager
 
@@ -411,7 +413,7 @@ class DynamicLoRALinear(nn.Module):
             if self.static_rank > 0
             else 0.0
         )
-        self.dynamic_scale = float(lora_cfg.dynamic_alpha) / self.dynamic_rank
+        self.dynamic_scale = float(lora_cfg.dynamic_alpha) / float(lora_cfg.dynamic_rank)
 
         if self.static_rank > 0:
             self.static_A = nn.Parameter(
@@ -524,11 +526,17 @@ def inject_dynamic_lora(
         if allowed_layers is not None and layer_idx not in allowed_layers:
             continue
 
+        mod_rank = (
+            int(lora_cfg.dynamic_rank_by_module.get(matched_suffix, lora_cfg.dynamic_rank))
+            if lora_cfg.dynamic_rank_by_module is not None
+            else int(lora_cfg.dynamic_rank)
+        )
         wrapped = DynamicLoRALinear(
             base_layer=module,
             module_name=name,
             lora_cfg=lora_cfg,
             manager=manager,
+            dynamic_rank_override=mod_rank,
         )
         # Keep newly created trainable parameters on the same device as the wrapped layer.
         wrapped.to(device=module.weight.device)
@@ -542,6 +550,7 @@ def inject_dynamic_lora(
                 suffix=matched_suffix,
                 in_features=module.in_features,
                 out_features=module.out_features,
+                dynamic_rank=mod_rank,
             )
         )
 

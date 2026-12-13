@@ -320,7 +320,13 @@ class DirectKVMemoryWriter(nn.Module):
         self.target_specs = list(target_specs)
         self.dynamic_rank = dynamic_rank
         self.bank_slots = dynamic_rank
-        self.num_write_queries = int(writer_cfg.num_write_queries or dynamic_rank)
+        max_spec_rank = max(
+            (spec.dynamic_rank for spec in self.target_specs if spec.dynamic_rank > 0),
+            default=dynamic_rank,
+        )
+        self.num_write_queries = max(
+            int(writer_cfg.num_write_queries or dynamic_rank), max_spec_rank
+        )
         self.dynamic_mode = dynamic_mode
         self.writer_dim = writer_cfg.writer_dim
         self.max_memory_norm = writer_cfg.max_memory_norm
@@ -498,6 +504,7 @@ class DirectKVMemoryWriter(nn.Module):
             self.prop_k = None
 
         self._group_specs: list[tuple[str, int, int, list[int]]] = []
+        self._group_ranks: dict[str, int] = {}
         grouped_indices: dict[tuple[str, int, int], list[int]] = defaultdict(list)
         for idx, spec in enumerate(self.target_specs):
             grouped_indices[(spec.suffix, spec.in_features, spec.out_features)].append(idx)
@@ -533,6 +540,12 @@ class DirectKVMemoryWriter(nn.Module):
             head_key = _sanitize_key(f"{sfx}__{in_feat}x{out_feat}")
             num_group_layers = len(indices)
             self._group_specs.append((head_key, in_feat, out_feat, indices))
+            spec0 = self.target_specs[indices[0]]
+            r_grp = spec0.dynamic_rank if spec0.dynamic_rank > 0 else dynamic_rank
+            self._group_ranks[head_key] = r_grp
+            if r_grp < self.num_write_queries:
+                slot_idx = torch.linspace(0, self.num_write_queries - 1, r_grp).round().long()
+                self.register_buffer(f"_slot_idx_{head_key}", slot_idx, persistent=False)
 
             if self.val_mixer_layers > 0:
                 val_out = nn.Linear(self.writer_dim, out_feat)
@@ -917,9 +930,14 @@ class DirectKVMemoryWriter(nn.Module):
 
         for head_key, in_feat, out_feat, indices in self._group_specs:
             idx_tensor = torch.tensor(indices, device=device, dtype=torch.long)
+            r_grp = self._group_ranks[head_key]
+            slot_idx = getattr(self, f"_slot_idx_{head_key}", None)
             grp_k = k_pool.index_select(1, idx_tensor)  # (B, G, Q, D)
             grp_v_last = v_pool_last.index_select(1, idx_tensor)  # (B, G, Q, D)
-            grp_cat = torch.cat([grp_k, grp_v_last], dim=-1)  # (B, G, Q, 2D)
+            if slot_idx is not None:
+                grp_k = grp_k.index_select(2, slot_idx)
+                grp_v_last = grp_v_last.index_select(2, slot_idx)
+            grp_cat = torch.cat([grp_k, grp_v_last], dim=-1)  # (B, G, r_grp, 2D)
             grp_cond = cond_emb.index_select(0, idx_tensor).view(
                 1, len(indices), 1, self.writer_dim
             )
@@ -927,6 +945,9 @@ class DirectKVMemoryWriter(nn.Module):
             if val_mixed is not None and v_prop is not None:
                 grp_val_mixed = val_mixed.index_select(1, idx_tensor)
                 grp_v_prop = v_prop.index_select(1, idx_tensor)
+                if slot_idx is not None:
+                    grp_val_mixed = grp_val_mixed.index_select(2, slot_idx)
+                    grp_v_prop = grp_v_prop.index_select(2, slot_idx)
                 val_delta = self.val_mlps[head_key](grp_val_mixed)
                 if head_key in self.val_skip_scales:
                     val_delta = val_delta + self.val_skip_scales[head_key] * grp_v_last
@@ -953,9 +974,11 @@ class DirectKVMemoryWriter(nn.Module):
                     dim=1,
                 ).to(device=device, dtype=torch.float32)
                 alpha_grp_val = alpha.index_select(1, idx_tensor)
+                if slot_idx is not None:
+                    alpha_grp_val = alpha_grp_val.index_select(2, slot_idx)
                 v_pool_base = torch.einsum("bgqt,bgtd->bgqd", alpha_grp_val, grp_y)
                 val_delta = val_delta + self.val_base_skip_scales[head_key] * v_pool_base
-            delta_B = val_delta.transpose(-1, -2)  # (B, G, out_feat, Q)
+            delta_B = val_delta.transpose(-1, -2)  # (B, G, out_feat, r_grp)
 
             if self.recurrence_mode == "slot_bank":
                 if self.dynamic_mode != "dynamic_ab" or not self.whitened_keys:
@@ -1361,8 +1384,8 @@ class DirectKVMemoryWriter(nn.Module):
                 if self.whitened_keys and head_key in self.key_ridge_logits:
                     gram = torch.matmul(k_unit, k_unit.transpose(-1, -2))
                     eye = torch.eye(
-                        self.num_write_queries, device=device, dtype=torch.float32
-                    ).view(1, 1, self.num_write_queries, self.num_write_queries)
+                        r_grp, device=device, dtype=torch.float32
+                    ).view(1, 1, r_grp, r_grp)
                     ridge_logit = self.key_ridge_logits[head_key].view(1, 1, 1, 1)
                     if head_key in self.layer_ridge_deltas:
                         ridge_logit = ridge_logit + self.layer_ridge_deltas[head_key]

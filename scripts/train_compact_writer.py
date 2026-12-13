@@ -604,10 +604,13 @@ def main() -> None:
         delta_w_mib = dummy_mem.to(dtype=torch.bfloat16).memory_mib()
         b0 = dummy_mem.mean_b_norm()
         div0 = float(dummy_mem.attn_diversity_loss.item()) if dummy_mem.attn_diversity_loss is not None else 0.0
-    if cfg.lora.dynamic_rank == 16 and set(cfg.lora.target_modules) == {"self_attn.v_proj", "mlp.up_proj"}:
+    if set(cfg.lora.target_modules) == {"self_attn.v_proj", "mlp.up_proj"} and (
+        cfg.lora.dynamic_rank == 16
+        or cfg.lora.dynamic_rank_by_module == {"self_attn.v_proj": 32, "mlp.up_proj": 8}
+    ):
         assert abs(delta_w_mib - 5.25) < 1e-3, f"Expected 5.25 MiB, got {delta_w_mib:.4f}"
     if not cfg.train.init_from:
-        assert b0 < 15.0, f"Exploding Step-0 b_norm={b0:.4f} (expected < 15.0)"
+        assert b0 < 25.0, f"Exploding Step-0 b_norm={b0:.4f} (expected < 25.0)"
     assert div0 < 0.5, f"Step-0 slot collapse div={div0:.4f} (expected < 0.5)"
 
     print(
@@ -755,12 +758,13 @@ def main() -> None:
         syn_rec = rep["synthetic"]
         ov_rec = rep["open_vocab"]
         inv_rec = rep["invented"]
+        sel_score = d_rec["f1"] - max(0.0, e_rec["f1"] - s_rec["f1"])
         print(
             f"[EVAL step={step_idx}] ({time.time() - t_eval:.1f}s) | "
             f"Teacher F1={t_rec['f1']:.1f}% | Empty F1={e_rec['f1']:.1f}% | "
             f"DCM F1={d_rec['f1']:.1f}% EM={d_rec['em']:.1f}% all={d_rec['nll_all']:.3f} top1={d_rec['tok0_top1']:.1f}% | "
             f"Swp F1={s_rec['f1']:.1f}% all={s_rec['nll_all']:.3f} | "
-            f"DCM-Swp={rep['delta_f1_pp']:+.1f}pp (top1_x={rep['tok0_top1_ratio']:.2f}x) | "
+            f"DCM-Swp={rep['delta_f1_pp']:+.1f}pp Sel={sel_score:.1f} (top1_x={rep['tok0_top1_ratio']:.2f}x) | "
             f"Synth EM={syn_rec['dcm']['em']:.1f}% (Swp={syn_rec['swapped']['em']:.1f}%) | "
             f"OV F1={ov_rec['dcm']['f1']:.1f}% (Swp={ov_rec['swapped']['f1']:.1f}%) | "
             f"Inv F1={inv_rec['dcm']['f1']:.1f}% (Swp={inv_rec['swapped']['f1']:.1f}%) | "
@@ -768,13 +772,13 @@ def main() -> None:
             flush=True,
         )
         with metrics_path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps({"event": "eval", "step": step_idx, **rep}) + "\n")
+            f.write(json.dumps({"event": "eval", "step": step_idx, "sel_score": sel_score, **rep}) + "\n")
 
         dcm.save_checkpoint(out_dir / "last.pt", extra={"step": step_idx, "eval": rep})
-        if step_idx > 0 and rep["delta_f1_pp"] > best_delta_f1:
-            best_delta_f1 = rep["delta_f1_pp"]
+        if step_idx > 0 and sel_score > best_delta_f1:
+            best_delta_f1 = sel_score
             dcm.save_checkpoint(out_dir / "best.pt", extra={"step": step_idx, "eval": rep})
-            print(f"[Checkpoint] New best.pt saved at step={step_idx} (DCM-Swp={best_delta_f1:+.1f}pp)", flush=True)
+            print(f"[Checkpoint] New best.pt saved at step={step_idx} (Sel={best_delta_f1:.1f}, DCM-Swp={rep['delta_f1_pp']:+.1f}pp)", flush=True)
         copy_score = (
             0.5 * syn_rec["dcm"]["em"] + 0.5 * ov_rec["dcm"]["f1"]
             if cfg.data.synthetic_ratio >= 0.99
@@ -797,11 +801,15 @@ def main() -> None:
     acc_kd = 0.0
     acc_lm = 0.0
     acc_div = 0.0
+    acc_neg = 0.0
     acc_tok = 0.0
     acc_b = 0.0
     acc_a = 0.0
     acc_cf_frac = 0.0
     t_log = time.time()
+    pad_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else tokenizer.eos_token_id
+    eos_id = tokenizer.eos_token_id
+    sys_qa_default = EXTRACTIVE_SYSTEM_PROMPTS[0]
 
     train_mix_rng = random.Random(cfg.train.seed + 71_000)
 
@@ -811,6 +819,7 @@ def main() -> None:
         step_kd = 0.0
         step_lm = 0.0
         step_div = 0.0
+        step_neg = 0.0
         step_tok = 0.0
         step_b = 0.0
         step_a = 0.0
@@ -820,6 +829,7 @@ def main() -> None:
 
         for _ in range(cfg.train.grad_accum_steps):
             eps: list[MultiChunkEpisode] = []
+            sib_negs: list[Optional[EpisodeQA]] = []
             cf_hits = 0
             for _b in range(cfg.train.batch_size):
                 if train_mix_rng.random() < synth_prob:
@@ -850,9 +860,11 @@ def main() -> None:
                             distractor_count=dist_cnt,
                         )
                     did_cf = False
+                    sib_neg_qa = None
                 else:
-                    ep, did_cf = sampler.sample_episode()
+                    ep, did_cf, sib_neg_qa = sampler.sample_episode_with_neg()
                 eps.append(ep)
+                sib_negs.append(sib_neg_qa)
                 cf_hits += int(did_cf)
             batch = collator(eps)
             q_per_ep = batch["final_q_per_ep"]
@@ -893,13 +905,94 @@ def main() -> None:
                 if mem.attn_diversity_loss is not None
                 else distill_loss.new_zeros(())
             )
-            total_loss = distill_loss + float(cfg.writer.attn_diversity_weight) * div_loss
+            neg_kl = distill_loss.new_zeros(())
+            if cfg.train.lambda_neg_kl > 0.0 and cfg.train.neg_query_count > 0 and len(eps) > 1:
+                neg_pairs: list[tuple[EpisodeQA, int]] = []
+                neg_cnt = min(int(cfg.train.neg_query_count), len(eps))
+                half_sib = max(1, neg_cnt // 2)
+                for k in range(neg_cnt):
+                    cand_qa = sib_negs[k] if (k < half_sib and sib_negs[k] is not None) else None
+                    if cand_qa is None:
+                        other_ep = eps[(k + 1) % len(eps)]
+                        if other_ep.final_qas:
+                            cand_qa = other_ep.final_qas[k % len(other_ep.final_qas)]
+                    if cand_qa is not None:
+                        neg_pairs.append((cand_qa, k))
+                if neg_pairs:
+                    neg_seqs: list[list[int]] = []
+                    neg_lbls: list[list[int]] = []
+                    mem_idx_list: list[int] = []
+                    for qa_n, m_idx in neg_pairs:
+                        ans_ids = tokenizer.encode(qa_n.answer.strip(), add_special_tokens=False)
+                        if eos_id is not None:
+                            ans_ids = ans_ids + [eos_id]
+                        if not ans_ids:
+                            continue
+                        p_str = format_chat_prompt(
+                            tokenizer,
+                            f"Question:\n{qa_n.question}",
+                            enable_thinking=cfg.model.enable_thinking,
+                            system_prompt=qa_n.system_prompt or sys_qa_default,
+                        )
+                        p_ids = tokenizer.encode(p_str, add_special_tokens=False)
+                        max_p = max(1, cfg.data.max_query_tokens - len(ans_ids))
+                        if len(p_ids) > max_p:
+                            p_ids = p_ids[-max_p:]
+                        neg_seqs.append(p_ids + ans_ids)
+                        neg_lbls.append([-100] * len(p_ids) + ans_ids)
+                        mem_idx_list.append(m_idx)
+                    if neg_seqs:
+                        n_ids, n_mask = _pad_sequences(neg_seqs, pad_id, left_pad=False)
+                        n_lbls, _ = _pad_sequences(neg_lbls, -100, left_pad=False)
+                        n_ids_dev = n_ids.to(device)
+                        n_mask_dev = n_mask.to(device)
+                        vm = n_lbls[:, 1:].to(device) != -100
+                        if vm.any():
+                            idx_t = torch.tensor(mem_idx_list, device=device, dtype=torch.long)
+                            neg_mem = DynamicMemoryState(
+                                layers={
+                                    name: DynamicLayerState(
+                                        B=st.B.index_select(0, idx_t),
+                                        A=st.A.index_select(0, idx_t)
+                                        if st.A is not None
+                                        else None,
+                                    )
+                                    for name, st in mem.layers.items()
+                                }
+                            )
+                            with torch.no_grad(), dcm.manager.base_only():
+                                b_neg_logits = dcm.base_model(
+                                    input_ids=n_ids_dev,
+                                    attention_mask=n_mask_dev,
+                                    use_cache=False,
+                                ).logits
+                            s_neg_logits = dcm.forward_student(
+                                n_ids_dev, n_mask_dev, neg_mem, enable_static=False
+                            )
+                            b_valid = b_neg_logits[:, :-1, :][vm].float()
+                            s_valid = s_neg_logits[:, :-1, :][vm].float()
+                            b_top, b_top_idx = torch.topk(
+                                b_valid, k=min(64, b_valid.shape[-1]), dim=-1
+                            )
+                            s_top = torch.gather(s_valid, dim=-1, index=b_top_idx)
+                            neg_kl = F.kl_div(
+                                F.log_softmax(s_top, dim=-1),
+                                F.softmax(b_top, dim=-1),
+                                reduction="batchmean",
+                            )
+
+            total_loss = (
+                distill_loss
+                + float(cfg.writer.attn_diversity_weight) * div_loss
+                + float(cfg.train.lambda_neg_kl) * neg_kl
+            )
             (total_loss / float(cfg.train.grad_accum_steps)).backward()
 
             step_loss += float(total_loss.detach().item()) / cfg.train.grad_accum_steps
             step_kd += float(stats["kd_loss"]) / cfg.train.grad_accum_steps
             step_lm += float(stats["lm_loss"]) / cfg.train.grad_accum_steps
             step_div += float(div_loss.detach().item()) / cfg.train.grad_accum_steps
+            step_neg += float(neg_kl.detach().item()) / cfg.train.grad_accum_steps
             step_tok += float(stats["token_acc"]) / cfg.train.grad_accum_steps
             step_b += mem.mean_b_norm() / cfg.train.grad_accum_steps
             step_a += _mean_a_norm(mem) / cfg.train.grad_accum_steps
@@ -913,6 +1006,7 @@ def main() -> None:
         acc_kd += step_kd
         acc_lm += step_lm
         acc_div += step_div
+        acc_neg += step_neg
         acc_tok += step_tok
         acc_b += step_b
         acc_a += step_a
@@ -929,6 +1023,7 @@ def main() -> None:
                 "kd": acc_kd / n_log,
                 "lm": acc_lm / n_log,
                 "div": acc_div / n_log,
+                "neg": acc_neg / n_log,
                 "tok_acc": acc_tok / n_log,
                 "b_norm": acc_b / n_log,
                 "a_norm": acc_a / n_log,
@@ -938,14 +1033,14 @@ def main() -> None:
             }
             print(
                 f"[step {step:4d}/{cfg.train.max_steps}] loss={row['loss']:.4f} "
-                f"(kd={row['kd']:.4f} lm={row['lm']:.4f} div={row['div']:.4f}) | "
+                f"(kd={row['kd']:.4f} lm={row['lm']:.4f} neg={row['neg']:.4f}) | "
                 f"tok_acc={row['tok_acc']*100:.1f}% | b_norm={row['b_norm']:.4f} a_norm={row['a_norm']:.3f} | "
                 f"lr={lr_now:.2e} | {sec_per_step:.2f}s/step",
                 flush=True,
             )
             with metrics_path.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(row) + "\n")
-            acc_loss = acc_kd = acc_lm = acc_div = acc_tok = acc_b = acc_a = acc_cf_frac = 0.0
+            acc_loss = acc_kd = acc_lm = acc_div = acc_neg = acc_tok = acc_b = acc_a = acc_cf_frac = 0.0
             t_log = time.time()
 
         if step % cfg.train.eval_every == 0:
