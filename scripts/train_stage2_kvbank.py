@@ -1059,6 +1059,8 @@ def main() -> None:
 
         for _ in range(cfg.train.grad_accum_steps):
             n_chunks_used = sampler.sample_curriculum_num_chunks(step)
+            if freeze_steps > 0 and step <= freeze_steps:
+                n_chunks_used = max(2, n_chunks_used)
             s2_batch = [sampler.sample_episode(n_chunks_used) for _ in range(cfg.train.batch_size)]
 
             captured_cand_chunks: dict[tuple[int, int], tuple[str, dict[str, tuple[torch.Tensor, torch.Tensor]]]] = {}
@@ -1187,7 +1189,8 @@ def main() -> None:
                 + float(cfg.train.lambda_neg_kl) * neg_kl
                 + float(cfg.train.lambda_match) * match_loss
             )
-            (total_loss / float(cfg.train.grad_accum_steps)).backward()
+            if total_loss.requires_grad:
+                (total_loss / float(cfg.train.grad_accum_steps)).backward()
 
             g_div = float(cfg.train.grad_accum_steps)
             st_loss += float(total_loss.detach().item()) / g_div
@@ -1198,8 +1201,10 @@ def main() -> None:
             st_tok += float(stats["token_acc"]) / g_div
             st_b += mem.mean_b_norm() / g_div
 
-        torch.nn.utils.clip_grad_norm_(all_writer_params, cfg.train.grad_clip)
-        optimizer.step()
+        grad_params = [p for p in all_writer_params if p.grad is not None]
+        if grad_params:
+            torch.nn.utils.clip_grad_norm_(grad_params, cfg.train.grad_clip)
+            optimizer.step()
         scheduler.step()
 
         acc_loss += st_loss
