@@ -40,7 +40,7 @@ writer:
   attn_diversity_weight: 0.0
 
 data:
-  synthetic_ratio: 0.15
+  synthetic_ratio: 0.20
   max_chunk_words: 160
   max_chunk_tokens: 256
   max_query_tokens: 224
@@ -57,7 +57,7 @@ train:
   batch_size: 2
   grad_accum_steps: 4
   student_grad_checkpointing: false
-  lr: 0.0002
+  lr: 0.0003
   weight_decay: 0.01
   warmup_steps: 50
   max_steps: 5000
