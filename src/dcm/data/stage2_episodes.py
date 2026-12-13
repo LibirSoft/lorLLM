@@ -123,11 +123,11 @@ class Stage2EpisodeSampler:
         self.max_chunk_words = max_chunk_words
         self.rng = random.Random(seed)
         self.dense_n1 = OnlineSquadDenseSampler(
-            squad_src=squad_src,
-            seed=seed + 101,
+            squad_train=squad_src,
             max_chunk_words=max_chunk_words,
             cf_swap_prob=0.50,
             probes_per_para=probes_per_para,
+            seed=seed + 101,
         )
 
     def sample_curriculum_num_chunks(self, step: int) -> int:
