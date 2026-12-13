@@ -554,9 +554,12 @@ def sample_open_vocab_copy_episode(
     probes_per_para: int = 4,
     facts_per_chunk: int = 2,
     distractor_count: int = 1,
+    split: str = "train",
 ) -> MultiChunkEpisode:
-    """Build open-vocabulary factual records pairing train names with arbitrary SQuAD train spans."""
-    pool_names = SPLIT_POOLS["train"]["names"]
+    """Build open-vocabulary factual records pairing split names with arbitrary SQuAD spans."""
+    if split not in SPLIT_POOLS:
+        raise ValueError(f"Unknown split {split!r}")
+    pool_names = SPLIT_POOLS[split]["names"]
     num_people = max(1, min(facts_per_chunk, len(pool_names)))
     chosen_names = rng.sample(pool_names, k=num_people)
     alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ"

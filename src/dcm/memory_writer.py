@@ -365,6 +365,7 @@ class DirectKVMemoryWriter(nn.Module):
         self.gate_leaky_slope = max(0.0, float(writer_cfg.gate_leaky_slope))
         self.min_write_target = writer_cfg.min_write_target
         self.min_write_weight = float(writer_cfg.min_write_weight)
+        self.use_target_outputs = bool(writer_cfg.use_target_outputs)
 
         unique_suffixes = sorted({spec.suffix for spec in self.target_specs})
         self.suffix_to_id = {sfx: idx for idx, sfx in enumerate(unique_suffixes)}
@@ -520,6 +521,7 @@ class DirectKVMemoryWriter(nn.Module):
         self.key_metric_gains = nn.ParameterDict()
         self.val_mlps = nn.ModuleDict()
         self.val_skip_scales = nn.ParameterDict()
+        self.val_base_skip_scales = nn.ParameterDict()
         self.val_prop_scales = nn.ParameterDict()
         self.b_gates = nn.ModuleDict()
         self.a_gates = nn.ModuleDict()
@@ -556,6 +558,13 @@ class DirectKVMemoryWriter(nn.Module):
             if out_feat == hidden_size:
                 self.val_skip_scales[head_key] = nn.Parameter(
                     torch.full((1,), float(writer_cfg.val_skip_init))
+                )
+            if self.use_target_outputs:
+                base_skip_val = (
+                    float(writer_cfg.val_base_skip_init) if "v_proj" in sfx else 0.0
+                )
+                self.val_base_skip_scales[head_key] = nn.Parameter(
+                    torch.full((1, num_group_layers, 1, 1), base_skip_val)
                 )
 
             b_gate = nn.Linear(hidden_size * 2, 1)
@@ -747,6 +756,7 @@ class DirectKVMemoryWriter(nn.Module):
         capacity_limit: Optional[int] = None,
         target_inputs: Optional[dict[str, torch.Tensor]] = None,
         is_pure_distractor: Optional[torch.Tensor] = None,
+        target_outputs: Optional[dict[str, torch.Tensor]] = None,
     ) -> DynamicMemoryState:
         device = self.base_queries.device
         h_in = self._gather_layer_inputs(
@@ -933,6 +943,18 @@ class DirectKVMemoryWriter(nn.Module):
                 )
                 if head_key in self.val_skip_scales:
                     val_delta = val_delta + self.val_skip_scales[head_key] * grp_v_last
+            if (
+                self.use_target_outputs
+                and target_outputs is not None
+                and head_key in self.val_base_skip_scales
+            ):
+                grp_y = torch.stack(
+                    [target_outputs[self.target_specs[i].name] for i in indices],
+                    dim=1,
+                ).to(device=device, dtype=torch.float32)
+                alpha_grp_val = alpha.index_select(1, idx_tensor)
+                v_pool_base = torch.einsum("bgqt,bgtd->bgqd", alpha_grp_val, grp_y)
+                val_delta = val_delta + self.val_base_skip_scales[head_key] * v_pool_base
             delta_B = val_delta.transpose(-1, -2)  # (B, G, out_feat, Q)
 
             if self.recurrence_mode == "slot_bank":

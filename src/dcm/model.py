@@ -150,28 +150,35 @@ class DCMModel(nn.Module):
                 hidden_states = _apply_layer_input_norms(self.base_model, hidden_states)
         return hidden_states
 
-    def encode_chunk_with_target_inputs(
+    def _encode_chunk_with_hooks(
         self,
         chunk_input_ids: torch.Tensor,
         chunk_attention_mask: torch.Tensor,
         apply_input_layernorm: bool = False,
-    ) -> tuple[tuple[torch.Tensor, ...], dict[str, torch.Tensor]]:
-        """Run frozen base model and capture exact pre-hook inputs for MLP targets."""
+        capture_mlp_inputs: bool = True,
+        capture_outputs: bool = False,
+    ) -> tuple[tuple[torch.Tensor, ...], dict[str, torch.Tensor], dict[str, torch.Tensor]]:
+        """Run frozen base model and capture target pre-hook inputs and/or post-hook outputs."""
         hidden_size = int(self.base_model.config.hidden_size)
-        mlp_names = {
-            sp.name
-            for sp in self.target_specs
-            if "mlp." in sp.suffix and sp.in_features == hidden_size
-        }
+        mlp_names = (
+            {
+                sp.name
+                for sp in self.target_specs
+                if "mlp." in sp.suffix and sp.in_features == hidden_size
+            }
+            if capture_mlp_inputs
+            else set()
+        )
+        out_names = {sp.name for sp in self.target_specs} if capture_outputs else set()
         captured_inputs: dict[str, torch.Tensor] = {}
+        captured_outputs: dict[str, torch.Tensor] = {}
         hooks: list[Any] = []
-        if mlp_names:
+        if mlp_names or out_names:
             for module in self.base_model.modules():
-                if (
-                    isinstance(module, DynamicLoRALinear)
-                    and module.module_name in mlp_names
-                ):
-                    def _hook(
+                if not isinstance(module, DynamicLoRALinear):
+                    continue
+                if module.module_name in mlp_names:
+                    def _pre_hook(
                         _mod: nn.Module,
                         inp: tuple[Any, ...],
                         name: str = module.module_name,
@@ -179,7 +186,18 @@ class DCMModel(nn.Module):
                         if inp and isinstance(inp[0], torch.Tensor):
                             captured_inputs[name] = inp[0].detach()
 
-                    hooks.append(module.register_forward_pre_hook(_hook))
+                    hooks.append(module.register_forward_pre_hook(_pre_hook))
+                if module.module_name in out_names:
+                    def _fwd_hook(
+                        _mod: nn.Module,
+                        _inp: tuple[Any, ...],
+                        out: Any,
+                        name: str = module.module_name,
+                    ) -> None:
+                        if isinstance(out, torch.Tensor):
+                            captured_outputs[name] = out.detach()
+
+                    hooks.append(module.register_forward_hook(_fwd_hook))
         try:
             with torch.no_grad(), self.manager.base_only():
                 outputs = self.base_model(
@@ -196,6 +214,22 @@ class DCMModel(nn.Module):
         finally:
             for hook in hooks:
                 hook.remove()
+        return hidden_states, captured_inputs, captured_outputs
+
+    def encode_chunk_with_target_inputs(
+        self,
+        chunk_input_ids: torch.Tensor,
+        chunk_attention_mask: torch.Tensor,
+        apply_input_layernorm: bool = False,
+    ) -> tuple[tuple[torch.Tensor, ...], dict[str, torch.Tensor]]:
+        """Run frozen base model and capture exact pre-hook inputs for MLP targets."""
+        hidden_states, captured_inputs, _ = self._encode_chunk_with_hooks(
+            chunk_input_ids,
+            chunk_attention_mask,
+            apply_input_layernorm=apply_input_layernorm,
+            capture_mlp_inputs=True,
+            capture_outputs=False,
+        )
         return hidden_states, captured_inputs
 
     def write_memory(
@@ -211,23 +245,34 @@ class DCMModel(nn.Module):
             self.cfg.writer.use_input_layernorm
             and self.cfg.writer.writer_type in {"direct_kv", "compact_hyper"}
         )
-        need_target_hooks = bool(
+        need_target_inputs = bool(
             self.cfg.writer.writer_type in {"direct_kv", "compact_hyper"}
             and any("mlp." in sp.suffix for sp in self.target_specs)
         )
-        if need_target_hooks:
-            hidden_states, target_inputs = self.encode_chunk_with_target_inputs(
+        need_target_outputs = bool(
+            self.cfg.writer.writer_type == "direct_kv"
+            and self.cfg.writer.use_target_outputs
+        )
+        if need_target_inputs or need_target_outputs:
+            hidden_states, target_inputs, target_outputs = self._encode_chunk_with_hooks(
                 chunk_input_ids,
                 chunk_attention_mask,
                 apply_input_layernorm=apply_norm,
+                capture_mlp_inputs=need_target_inputs,
+                capture_outputs=need_target_outputs,
             )
+            writer_kwargs: dict[str, Any] = {
+                "prev_memory": prev_memory,
+                "capacity_limit": capacity_limit,
+                "target_inputs": target_inputs if need_target_inputs else None,
+                "is_pure_distractor": is_pure_distractor,
+            }
+            if self.cfg.writer.writer_type == "direct_kv":
+                writer_kwargs["target_outputs"] = target_outputs if need_target_outputs else None
             return self.writer(
                 hidden_states,
                 chunk_attention_mask,
-                prev_memory=prev_memory,
-                capacity_limit=capacity_limit,
-                target_inputs=target_inputs,
-                is_pure_distractor=is_pure_distractor,
+                **writer_kwargs,
             )
         hidden_states = self.encode_chunk_hidden_states(
             chunk_input_ids,

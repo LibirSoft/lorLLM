@@ -87,6 +87,8 @@ class WriterConfig:
     direct_key_scale_init: float = 1.0
     state_gate_bias_init: float = -0.5
     retain_gate_bias_init: float = 1.0
+    use_target_outputs: bool = False
+    val_base_skip_init: float = 0.25
 
 
 @dataclass
