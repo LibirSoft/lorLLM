@@ -21,7 +21,7 @@ from dcm.data.natural_episodes import (
     normalize_squad_answer,
     window_paragraph_around_span,
 )
-from dcm.data.synthetic import SPLIT_POOLS
+from dcm.data.synthetic import SHARED_ROLES, SPLIT_POOLS
 
 
 @dataclass
@@ -297,7 +297,7 @@ class Stage2EpisodeSampler:
         dbs = self.rng.sample(SPLIT_TECH_POOLS[self.split]["databases"], k=min(4, len(SPLIT_TECH_POOLS[self.split]["databases"])))
         langs = self.rng.sample(SPLIT_TECH_POOLS[self.split]["languages"], k=min(4, len(SPLIT_TECH_POOLS[self.split]["languages"])))
         projects = self.rng.sample(PROJECT_POOLS[self.split], k=min(3, len(PROJECT_POOLS[self.split])))
-        roles = SPLIT_POOLS[self.split]["roles"]
+        roles = SHARED_ROLES
         role_a, role_b = self.rng.sample(roles, k=2)
 
         a_city_old, a_city_new = cities[0], cities[1]
@@ -595,7 +595,7 @@ class Stage2EpisodeSampler:
         l_pick = self.rng.sample(lasts, k=k_ppl)
         names = [f"{fn} {ln}" for fn, ln in zip(f_pick, l_pick)]
         cities = self.rng.sample(CITY_POOLS[self.split], k=min(num_chunks + 2, len(CITY_POOLS[self.split])))
-        roles = SPLIT_POOLS[self.split]["roles"]
+        roles = SHARED_ROLES
 
         chunks: list[str] = []
         qas: list[EpisodeQA] = []
