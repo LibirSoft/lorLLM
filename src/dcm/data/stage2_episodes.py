@@ -35,6 +35,47 @@ class Stage2Episode:
     family: str = "squad_all"
 
 
+def _window_squad_para(
+    title: str,
+    context: str,
+    qas: Sequence[dict[str, Any]],
+    anchor_qa: dict[str, Any],
+    max_words: int,
+    with_prefix: bool = True,
+) -> tuple[str, str, list[dict[str, Any]]]:
+    """Window a SQuAD paragraph around anchor_qa and return (chunk_text, body_text, in_win_qas)."""
+    char_spans = [
+        (anchor_qa["answer_start"], anchor_qa["answer_start"] + len(anchor_qa["answer"]))
+    ]
+    prefix = f"{title}: " if (with_prefix and title) else ""
+    chunk_text = window_paragraph_around_span(
+        context,
+        target_char_spans=char_spans,
+        max_words=max_words,
+        prefix=prefix,
+    )
+    body = (
+        chunk_text.split(": ", 1)[1]
+        if (with_prefix and title and ": " in chunk_text)
+        else chunk_text
+    )
+    norm_chunk = normalize_squad_answer(chunk_text)
+    in_win: list[dict[str, Any]] = []
+    seen_q: set[str] = set()
+    for qa in qas:
+        q_str = str(qa["question"]).strip()
+        a_str = str(qa["answer"]).strip()
+        if not q_str or q_str in seen_q:
+            continue
+        norm_a = normalize_squad_answer(a_str)
+        if norm_a and norm_a in norm_chunk:
+            seen_q.add(q_str)
+            in_win.append(qa)
+    if not in_win:
+        in_win = [anchor_qa]
+    return chunk_text, body, in_win
+
+
 def _sample_distinct_squad_paras(
     squad_src: SquadMultiChunkSource,
     num_paras: int,
@@ -193,14 +234,14 @@ class Stage2EpisodeSampler:
         for c_idx, p in enumerate(paras):
             title = p["title"]
             qa_picked = self.rng.choice(p["qas"])
-            body, in_win = window_paragraph_around_span(
+            chunk_text, body, in_win = _window_squad_para(
+                title=title,
                 context=p["context"],
                 qas=p["qas"],
-                target_span=qa_picked["answer"],
-                target_start=qa_picked.get("answer_start"),
+                anchor_qa=qa_picked,
                 max_words=self.max_chunk_words,
+                with_prefix=True,
             )
-            chunk_text = f"{title}: {body}" if title else body
 
             ans_str = qa_picked["answer"]
             old_ans: Optional[str] = None
@@ -348,10 +389,14 @@ class Stage2EpisodeSampler:
         chunks: list[str] = []
         for i in range(num_chunks):
             d = distractors[i]
-            d_body, _ = window_paragraph_around_span(
-                d["context"], d["qas"], d["qas"][0]["answer"], d["qas"][0].get("answer_start"), max_words=90
+            d_text, d_body, _ = _window_squad_para(
+                title=d["title"],
+                context=d["context"],
+                qas=d["qas"],
+                anchor_qa=d["qas"][0],
+                max_words=90,
+                with_prefix=True,
             )
-            d_text = f"{d['title']}: {d_body}" if d["title"] else d_body
             if i == old_idx:
                 chunks.append(f"{old_sent_a} {old_sent_b} {d_body}")
             elif i == new_idx:
@@ -484,10 +529,14 @@ class Stage2EpisodeSampler:
         mid_qas: list[EpisodeQA] = []
         for idx, p in enumerate(paras):
             qa_picked = self.rng.choice(p["qas"])
-            body, in_win = window_paragraph_around_span(
-                p["context"], p["qas"], qa_picked["answer"], qa_picked.get("answer_start"), max_words=self.max_chunk_words
+            chunk_text, _body, in_win = _window_squad_para(
+                title=p["title"],
+                context=p["context"],
+                qas=p["qas"],
+                anchor_qa=qa_picked,
+                max_words=self.max_chunk_words,
+                with_prefix=True,
             )
-            chunk_text = f"{p['title']}: {body}" if p["title"] else body
             chunks.append(chunk_text)
             if idx in fact_set:
                 for q in in_win[:2]:
