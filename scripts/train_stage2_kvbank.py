@@ -982,6 +982,9 @@ def main() -> None:
     parser.add_argument("--config", type=str, default="configs/phase4_s2_v32_up8_kvbank.yaml")
     parser.add_argument("--max-steps", type=int, default=None)
     parser.add_argument("--eval-every", type=int, default=None)
+    parser.add_argument("--batch-size", type=int, default=None)
+    parser.add_argument("--grad-accum-steps", type=int, default=None)
+    parser.add_argument("--freeze-steps", type=int, default=None)
     args = parser.parse_args()
 
     cfg = load_config(args.config)
@@ -989,6 +992,12 @@ def main() -> None:
         cfg.train.max_steps = int(args.max_steps)
     if args.eval_every is not None:
         cfg.train.eval_every = int(args.eval_every)
+    if args.batch_size is not None:
+        cfg.train.batch_size = int(args.batch_size)
+    if args.grad_accum_steps is not None:
+        cfg.train.grad_accum_steps = int(args.grad_accum_steps)
+    if args.freeze_steps is not None:
+        cfg.train.freeze_pretrained_steps = int(args.freeze_steps)
 
     random.seed(cfg.train.seed)
     torch.manual_seed(cfg.train.seed)
@@ -1462,23 +1471,8 @@ def main() -> None:
             else:
                 rep_loss = noop_loss = qa_loss.new_zeros(())
 
-            thin_active = cfg.train.lambda_thin > 0.0 and (step > freeze_steps)
-            thin_loss = (
-                compute_thin_memory_loss(
-                    dcm=dcm,
-                    tokenizer=tokenizer,
-                    episodes=s2_batch,
-                    max_chunk_tokens=cfg.data.max_chunk_tokens,
-                    max_query_tokens=cfg.data.max_query_tokens,
-                    enable_thinking=cfg.model.enable_thinking,
-                    rng=thin_rng,
-                    device=device,
-                )
-                if thin_active
-                else qa_loss.new_zeros(())
-            )
-
-            total_loss = (
+            g_div = float(cfg.train.grad_accum_steps)
+            total_loss_main = (
                 qa_loss
                 + mid_loss_total
                 + float(cfg.train.lambda_neg_kl) * neg_kl
@@ -1490,28 +1484,61 @@ def main() -> None:
                 + float(cfg.train.lambda_orth_v) * orth_v_loss
                 + float(cfg.train.lambda_orth_up) * orth_up_loss
                 + float(cfg.train.lambda_center) * center_loss
-                + float(cfg.train.lambda_thin) * thin_loss
             )
-            if total_loss.requires_grad:
-                (total_loss / float(cfg.train.grad_accum_steps)).backward()
+            if total_loss_main.requires_grad:
+                (total_loss_main / g_div).backward()
 
-            g_div = float(cfg.train.grad_accum_steps)
-            st_loss += float(total_loss.detach().item()) / g_div
+            main_loss_val = float(total_loss_main.detach().item())
+            neg_val = float(neg_kl.detach().item())
+            match_val = float(match_loss.detach().item())
+            stale_val = float(stale_loss.detach().item())
+            fp_val = float(fp_loss.detach().item())
+            rep_val = float(rep_loss.detach().item())
+            noop_val = float(noop_loss.detach().item())
+            orth_v_val = float(orth_v_loss.detach().item())
+            orth_up_val = float(orth_up_loss.detach().item())
+            ctr_val = float(center_loss.detach().item())
+            b_norm_val = mem.mean_b_norm()
+
+            # Free the main N-chunk BPTT graph before building the separate L_thin graph
+            del total_loss_main, qa_loss, mid_loss_total, neg_kl, match_loss, stale_loss
+            del fp_loss, rep_loss, noop_loss, orth_v_loss, orth_up_loss, center_loss, mem
+            del chunk_k_tilde_list, chunk_sim_e_list, chunk_replace_records, all_match_sims, all_match_targets
+
+            thin_active = cfg.train.lambda_thin > 0.0 and (step > freeze_steps)
+            thin_val = 0.0
+            if thin_active:
+                thin_loss = compute_thin_memory_loss(
+                    dcm=dcm,
+                    tokenizer=tokenizer,
+                    episodes=s2_batch,
+                    max_chunk_tokens=cfg.data.max_chunk_tokens,
+                    max_query_tokens=cfg.data.max_query_tokens,
+                    enable_thinking=cfg.model.enable_thinking,
+                    rng=thin_rng,
+                    device=device,
+                )
+                thin_val = float(thin_loss.detach().item())
+                if thin_loss.requires_grad:
+                    ((float(cfg.train.lambda_thin) * thin_loss) / g_div).backward()
+                del thin_loss
+
+            st_loss += (main_loss_val + float(cfg.train.lambda_thin) * thin_val) / g_div
             st_kd += float(stats["kd_loss"]) / g_div
             st_lm += float(stats["lm_loss"]) / g_div
-            st_neg += float(neg_kl.detach().item()) / g_div
-            st_match += float(match_loss.detach().item()) / g_div
-            st_stale += float(stale_loss.detach().item()) / g_div
-            st_fp += float(fp_loss.detach().item()) / g_div
-            st_rep += float(rep_loss.detach().item()) / g_div
-            st_noop += float(noop_loss.detach().item()) / g_div
-            st_orth_v += float(orth_v_loss.detach().item()) / g_div
-            st_orth_up += float(orth_up_loss.detach().item()) / g_div
-            st_ctr += float(center_loss.detach().item()) / g_div
-            st_thin += float(thin_loss.detach().item()) / g_div
+            st_neg += neg_val / g_div
+            st_match += match_val / g_div
+            st_stale += stale_val / g_div
+            st_fp += fp_val / g_div
+            st_rep += rep_val / g_div
+            st_noop += noop_val / g_div
+            st_orth_v += orth_v_val / g_div
+            st_orth_up += orth_up_val / g_div
+            st_ctr += ctr_val / g_div
+            st_thin += thin_val / g_div
             st_fp_rate += (sum(unrel_rep_rates) / max(1, len(unrel_rep_rates))) / g_div
             st_tok += float(stats["token_acc"]) / g_div
-            st_b += mem.mean_b_norm() / g_div
+            st_b += b_norm_val / g_div
 
         grad_params = [p for p in all_writer_params if p.grad is not None]
         grad_norm_val = 0.0
