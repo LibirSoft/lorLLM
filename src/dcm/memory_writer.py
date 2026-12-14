@@ -378,6 +378,23 @@ class DirectKVMemoryWriter(nn.Module):
         self.diversity_beta_v = float(writer_cfg.diversity_beta_v)
         self.diversity_beta_up = float(writer_cfg.diversity_beta_up)
         self.importance_hidden_dim = max(32, int(writer_cfg.importance_hidden_dim))
+        # Stage 2B options
+        self.kv_use_ema_centering = bool(writer_cfg.kv_use_ema_centering)
+        self.kv_ema_decay = float(writer_cfg.kv_ema_decay)
+        self.kv_center_gamma_max = float(writer_cfg.kv_center_gamma_max)
+        self.kv_center_gamma_ramp_steps = int(writer_cfg.kv_center_gamma_ramp_steps)
+        self.kv_metric_rank = int(writer_cfg.kv_metric_rank)
+        self.kv_conflict_ema_centering = bool(writer_cfg.kv_conflict_ema_centering)
+        self.kv_atomic_replace = bool(writer_cfg.kv_atomic_replace)
+        self.kv_atomic_k_rep_v = int(writer_cfg.kv_atomic_k_rep_v)
+        self.kv_atomic_k_rep_up = int(writer_cfg.kv_atomic_k_rep_up)
+        self.kv_atomic_temp = float(writer_cfg.kv_atomic_temp_start)
+        self.kv_atomic_match_threshold = float(writer_cfg.kv_atomic_match_threshold)
+        self.register_buffer(
+            "kv_center_ramp_factor",
+            torch.tensor(1.0 if self.kv_center_gamma_ramp_steps <= 0 else 0.0, dtype=torch.float32),
+            persistent=True,
+        )
 
         unique_suffixes = sorted({spec.suffix for spec in self.target_specs})
         self.suffix_to_id = {sfx: idx for idx, sfx in enumerate(unique_suffixes)}
@@ -548,6 +565,9 @@ class DirectKVMemoryWriter(nn.Module):
         self.conflict_k_mlp = nn.ModuleDict()
         self.update_v_theta_logits = nn.ParameterDict()
         self.update_v_tau_logits = nn.ParameterDict()
+        self.kv_center_gamma_logits = nn.ParameterDict()
+        self.kv_metric_u = nn.ParameterDict()
+        self.kv_metric_gains = nn.ParameterDict()
 
         theta_clamped = min(max(float(writer_cfg.erase_theta_init), 0.05), 0.95)
         tau_clamped = max(1.1, float(writer_cfg.erase_tau_init))
@@ -744,6 +764,43 @@ class DirectKVMemoryWriter(nn.Module):
                             math.log(math.expm1(u_tau_clamped - 1.0)),
                         )
                     )
+                    if self.kv_use_ema_centering or self.kv_conflict_ema_centering:
+                        self.register_buffer(
+                            f"key_ema_mean_{head_key}",
+                            torch.zeros(1, num_group_layers, 1, in_feat, dtype=torch.float32),
+                            persistent=True,
+                        )
+                        self.register_buffer(
+                            f"key_ema_ready_{head_key}",
+                            torch.tensor(False, dtype=torch.bool),
+                            persistent=True,
+                        )
+                    if self.kv_use_ema_centering:
+                        g_init = min(max(self.kv_center_gamma_max, 0.05), 0.95)
+                        self.kv_center_gamma_logits[head_key] = nn.Parameter(
+                            torch.full(
+                                (1, num_group_layers, 1, 1),
+                                math.log(g_init / (1.0 - g_init)),
+                            )
+                        )
+                    if self.kv_metric_rank > 0:
+                        u_kv = nn.Parameter(torch.empty(in_feat, self.kv_metric_rank))
+                        nn.init.orthogonal_(u_kv)
+                        self.kv_metric_u[head_key] = u_kv
+                        self.kv_metric_gains[head_key] = nn.Parameter(
+                            torch.zeros(num_group_layers, self.kv_metric_rank)
+                        )
+                    if self.kv_conflict_ema_centering:
+                        self.register_buffer(
+                            f"conflict_ema_mean_{head_key}",
+                            torch.zeros(1, num_group_layers, 1, e_dim, dtype=torch.float32),
+                            persistent=True,
+                        )
+                        self.register_buffer(
+                            f"conflict_ema_ready_{head_key}",
+                            torch.tensor(False, dtype=torch.bool),
+                            persistent=True,
+                        )
 
         layer_ids = [
             spec.layer_idx + 1 if 0 <= spec.layer_idx < num_model_layers else 0
@@ -819,16 +876,77 @@ class DirectKVMemoryWriter(nn.Module):
 
     def new_stage2_parameter_names(self) -> set[str]:
         """Return parameter names belonging to Stage 2 selection & conflict/erase heads."""
-        prefixes = ("importance_", "conflict_", "erase_", "update_v_")
+        prefixes = ("importance_", "conflict_", "erase_", "update_v_", "kv_metric_", "kv_center_")
         return {n for n, _ in self.named_parameters() if n.startswith(prefixes)}
+
+    def stage2b_parameter_groups(self) -> dict[str, list[nn.Parameter]]:
+        """Partition writer parameters into Astra's 4 Stage 2B LR groups."""
+        groups: dict[str, list[nn.Parameter]] = {
+            "new_s2b": [],
+            "conflict": [],
+            "importance": [],
+            "pretrained": [],
+        }
+        for name, param in self.named_parameters():
+            if not param.requires_grad:
+                continue
+            if name.startswith(("kv_metric_", "kv_center_")):
+                groups["new_s2b"].append(param)
+            elif name.startswith(("conflict_", "erase_", "update_v_")):
+                groups["conflict"].append(param)
+            elif name.startswith("importance_"):
+                groups["importance"].append(param)
+            else:
+                groups["pretrained"].append(param)
+        return groups
+
+    def set_center_ramp_factor(self, factor: float) -> None:
+        self.kv_center_ramp_factor.fill_(float(min(max(factor, 0.0), 1.0)))
+
+    def _transform_kv_keys(
+        self,
+        head_key: str,
+        K_raw: torch.Tensor,
+        update_ema: bool = False,
+    ) -> tuple[torch.Tensor, Optional[torch.Tensor], Optional[torch.Tensor]]:
+        """Apply optional training-EMA centering + low-rank SPD folded metric P = I + Q diag(g) Q^T."""
+        z = K_raw
+        if self.kv_use_ema_centering or self.kv_conflict_ema_centering:
+            mu = getattr(self, f"key_ema_mean_{head_key}")
+            ready = getattr(self, f"key_ema_ready_{head_key}")
+            if update_ema and self.training:
+                batch_mean = K_raw.detach().mean(dim=(0, 2), keepdim=True)
+                if not bool(ready.item()):
+                    mu.copy_(batch_mean)
+                    ready.fill_(True)
+                else:
+                    mu.mul_(self.kv_ema_decay).add_(batch_mean, alpha=1.0 - self.kv_ema_decay)
+            if self.kv_use_ema_centering:
+                gamma_eff = torch.sigmoid(self.kv_center_gamma_logits[head_key]) * self.kv_center_ramp_factor
+                z = K_raw - gamma_eff * mu
+
+        if self.kv_metric_rank > 0 and head_key in self.kv_metric_u:
+            Q, _ = torch.linalg.qr(self.kv_metric_u[head_key].float(), mode="reduced")  # (D, r_m)
+            raw_g = self.kv_metric_gains[head_key].float()  # (G, r_m)
+            # Smoothly bounded in (-0.95, 1.0), exact 0 at raw_g == 0 -> exact identity warm-start
+            g = torch.where(raw_g >= 0.0, torch.tanh(raw_g), 0.95 * torch.tanh(raw_g))
+            zQ = torch.einsum("bgrd,dm->bgrm", z, Q)
+            Pz = z + torch.einsum("bgrm,gm,dm->bgrd", zQ, g, Q)
+            K_tilde = F.normalize(Pz, p=2, dim=-1, eps=1e-6)
+            return K_tilde, Q, g
+
+        if self.kv_use_ema_centering:
+            return F.normalize(z, p=2, dim=-1, eps=1e-6), None, None
+        return K_raw, None, None
 
     def derive_read_ab(
         self, head_key: str, K_next: torch.Tensor, V_raw: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Derive whitened read-time A and capped read-time B from persistent (K_bank, V_raw)."""
+        """Derive whitened read-time A (with optional folded metric P) and capped B from (K_bank, V_raw)."""
         r_cur = K_next.shape[2]
         device = K_next.device
-        gram = torch.matmul(K_next, K_next.transpose(-1, -2))
+        K_tilde, Q, g = self._transform_kv_keys(head_key, K_next, update_ema=False)
+        gram = torch.matmul(K_tilde, K_tilde.transpose(-1, -2))
         eye = torch.eye(r_cur, device=device, dtype=torch.float32).view(
             1, 1, r_cur, r_cur
         )
@@ -839,10 +957,122 @@ class DirectKVMemoryWriter(nn.Module):
         scale = self.key_log_scales[head_key].view(1, 1, 1, 1)
         if head_key in self.layer_key_scale_deltas:
             scale = scale + self.layer_key_scale_deltas[head_key]
-        A_next = _safe_linalg_solve(gram + ridge * eye, K_next) * torch.exp(scale)
-        A_next = self._apply_norm_cap(A_next)
+        A_tilde = _safe_linalg_solve(gram + ridge * eye, K_tilde)
+        if Q is not None and g is not None:
+            # Fold P = I + Q diag(g) Q^T on the right so query path stays pure linear Delta W = B A
+            AQ = torch.einsum("bgrd,dm->bgrm", A_tilde, Q)
+            A_folded = A_tilde + torch.einsum("bgrm,gm,dm->bgrd", AQ, g, Q)
+        else:
+            A_folded = A_tilde
+        A_next = self._apply_norm_cap(A_folded * torch.exp(scale))
         B_next = self._apply_norm_cap(V_raw)
         return A_next, B_next
+
+    def select_thin_memory(
+        self,
+        single_chunk_mem: DynamicMemoryState,
+        r_v: int,
+        r_up: int,
+    ) -> DynamicMemoryState:
+        """Question-agnostic thin-memory selection from a single chunk's candidates (for L_thin)."""
+        device = self.base_queries.device
+        out_layers: dict[str, DynamicLayerState] = {}
+        for head_key, _in_feat, _out_feat, indices in self._group_specs:
+            r_keep = r_v if "v_proj" in head_key else r_up
+            beta = self.diversity_beta_v if "v_proj" in head_key else self.diversity_beta_up
+            K_grp = torch.stack(
+                [single_chunk_mem.layers[self.target_specs[i].name].K_bank.to(device=device, dtype=torch.float32) for i in indices],
+                dim=1,
+            )
+            V_grp = torch.stack(
+                [single_chunk_mem.layers[self.target_specs[i].name].V_raw.to(device=device, dtype=torch.float32) for i in indices],
+                dim=1,
+            )
+            if r_keep < K_grp.shape[2]:
+                p_grp = self._score_importance(head_key, K_grp, V_grp)
+                K_div, _, _ = self._transform_kv_keys(head_key, K_grp, update_ema=False)
+                K_thin, V_thin = self._greedy_st_select(
+                    K_grp, V_grp, p_grp, r_keep=r_keep, beta=beta, K_div=K_div
+                )
+            else:
+                K_thin, V_thin = K_grp, V_grp
+            A_thin, B_thin = self.derive_read_ab(head_key, K_thin, V_thin)
+            for local_i, spec_idx in enumerate(indices):
+                spec = self.target_specs[spec_idx]
+                out_layers[spec.name] = DynamicLayerState(
+                    B=B_thin[:, local_i],
+                    A=A_thin[:, local_i],
+                    K_bank=K_thin[:, local_i],
+                    V_raw=V_thin[:, local_i],
+                )
+        return DynamicMemoryState(layers=out_layers)
+
+    @torch.no_grad()
+    def calibrate_stage2b_buffers(
+        self,
+        k_samples_by_head: dict[str, list[torch.Tensor]],
+        target_fp_quantile: float = 0.995,
+    ) -> dict[str, dict[str, float]]:
+        """Calibrate key EMA means, PCA metric basis U, conflict EMA means, and erase thresholds."""
+        stats: dict[str, dict[str, float]] = {}
+        for head_key, _in_feat, _out_feat, _indices in self._group_specs:
+            samples = k_samples_by_head.get(head_key, [])
+            if not samples:
+                continue
+            # Each sample: (B, G, R, D) -> cat along batch -> (N_chunks, G, R, D)
+            K_all = torch.cat(samples, dim=0).float()
+            n_chunks, n_grp, r_s, dim = K_all.shape
+            mu_k = K_all.mean(dim=(0, 2), keepdim=True)  # (1, G, 1, D)
+            if hasattr(self, f"key_ema_mean_{head_key}"):
+                getattr(self, f"key_ema_mean_{head_key}").copy_(mu_k)
+                getattr(self, f"key_ema_ready_{head_key}").fill_(True)
+
+            # Initialize shared folded metric U from top-r PCA of centered keys (gains remain 0 -> exact identity)
+            if self.kv_metric_rank > 0 and head_key in self.kv_metric_u:
+                centered = (K_all - mu_k).reshape(-1, dim)
+                if centered.shape[0] > 8192:
+                    step = max(1, centered.shape[0] // 8192)
+                    centered = centered[::step]
+                _, _, vh = torch.linalg.svd(centered, full_matrices=False)
+                u_pca = vh[: self.kv_metric_rank].T.contiguous()  # (D, r_m)
+                self.kv_metric_u[head_key].copy_(u_pca)
+                self.kv_metric_gains[head_key].zero_()
+
+            # Calibrate conflict EMA mean & re-calibrate erase_theta from unrelated chunk pairs
+            theta_mean = float(torch.sigmoid(self.erase_theta_logits[head_key]).mean().item())
+            if self.kv_conflict_ema_centering and hasattr(self, f"conflict_ema_mean_{head_key}"):
+                k_in_c = K_all - mu_k
+                kn = self.conflict_k_norm[head_key](k_in_c)
+                u_all = self.conflict_k_skip[head_key](kn) + self.conflict_k_mlp[head_key](kn)
+                mu_e = u_all.mean(dim=(0, 2), keepdim=True)  # (1, G, 1, D_e)
+                getattr(self, f"conflict_ema_mean_{head_key}").copy_(mu_e)
+                getattr(self, f"conflict_ema_ready_{head_key}").fill_(True)
+
+                e_all = F.normalize(u_all - mu_e, p=2, dim=-1, eps=1e-6)  # (N_chunks, G, R, D_e)
+                # Compute unrelated pairwise max similarities across adjacent chunk pairs (2i vs 2i+1)
+                n_pairs = min(n_chunks // 2, 128)
+                if n_pairs >= 4:
+                    e_a = e_all[: 2 * n_pairs : 2]  # (P, G, R, D_e)
+                    e_b = e_all[1 : 2 * n_pairs : 2]
+                    sim_unrel = torch.matmul(e_a, e_b.transpose(-1, -2))  # (P, G, R, R)
+                    max_sim = sim_unrel.max(dim=-1).values  # (P, G, R)
+                    # Per-layer high quantile so unrelated FP rate starts <= 0.5%
+                    per_layer_q = torch.quantile(
+                        max_sim.permute(1, 0, 2).reshape(n_grp, -1),
+                        target_fp_quantile,
+                        dim=-1,
+                    )
+                    new_theta = (per_layer_q + 0.03).clamp(0.55, 0.94).view(1, n_grp, 1, 1)
+                    self.erase_theta_logits[head_key].copy_(
+                        torch.log(new_theta / (1.0 - new_theta))
+                    )
+                    theta_mean = float(new_theta.mean().item())
+
+            stats[head_key] = {
+                "mu_k_norm": float(mu_k.norm(dim=-1).mean().item()),
+                "calibrated_theta": theta_mean,
+            }
+        return stats
 
     def derive_memory_read_views(self, mem: DynamicMemoryState) -> DynamicMemoryState:
         """Re-derive read-time (A, B) from stripped persistent (K_bank, V_raw) state."""
@@ -893,11 +1123,27 @@ class DirectKVMemoryWriter(nn.Module):
         return torch.sigmoid(self.importance_out[head_key](h)).squeeze(-1)
 
     def _project_conflict_keys(
-        self, head_key: str, K_in: torch.Tensor
+        self, head_key: str, K_in: torch.Tensor, update_ema: bool = False
     ) -> torch.Tensor:
-        kn = self.conflict_k_norm[head_key](K_in)
-        e = self.conflict_k_skip[head_key](kn) + self.conflict_k_mlp[head_key](kn)
-        return F.normalize(e, p=2, dim=-1, eps=1e-6)
+        if self.kv_conflict_ema_centering and hasattr(self, f"key_ema_mean_{head_key}"):
+            mu_k = getattr(self, f"key_ema_mean_{head_key}")
+            k_in_c = K_in - mu_k
+        else:
+            k_in_c = K_in
+        kn = self.conflict_k_norm[head_key](k_in_c)
+        u = self.conflict_k_skip[head_key](kn) + self.conflict_k_mlp[head_key](kn)
+        if self.kv_conflict_ema_centering and hasattr(self, f"conflict_ema_mean_{head_key}"):
+            mu_e = getattr(self, f"conflict_ema_mean_{head_key}")
+            ready_e = getattr(self, f"conflict_ema_ready_{head_key}")
+            if update_ema and self.training:
+                batch_mean_e = u.detach().mean(dim=(0, 2), keepdim=True)
+                if not bool(ready_e.item()):
+                    mu_e.copy_(batch_mean_e)
+                    ready_e.fill_(True)
+                else:
+                    mu_e.mul_(self.kv_ema_decay).add_(batch_mean_e, alpha=1.0 - self.kv_ema_decay)
+            u = u - mu_e
+        return F.normalize(u, p=2, dim=-1, eps=1e-6)
 
     def _greedy_st_select(
         self,
@@ -906,6 +1152,7 @@ class DirectKVMemoryWriter(nn.Module):
         p_pool: torch.Tensor,
         r_keep: int,
         beta: float,
+        K_div: Optional[torch.Tensor] = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         bsz, n_grp, m_tot, _ = K_pool.shape
         device = K_pool.device
@@ -916,7 +1163,8 @@ class DirectKVMemoryWriter(nn.Module):
             )
         else:
             scores_base = p_pool
-        C2 = torch.matmul(K_pool, K_pool.transpose(-1, -2)).square()
+        K_sim = K_div if K_div is not None else K_pool
+        C2 = torch.matmul(K_sim, K_sim.transpose(-1, -2)).square()
         avail = torch.ones((bsz, n_grp, m_tot), device=device, dtype=torch.bool)
         max_sim2 = torch.zeros((bsz, n_grp, m_tot), device=device, dtype=torch.float32)
         z_rows: list[torch.Tensor] = []
@@ -938,6 +1186,87 @@ class DirectKVMemoryWriter(nn.Module):
         K_next = torch.matmul(Z, K_pool)
         V_next = torch.matmul(V_pool, Z.transpose(-1, -2))
         return K_next, V_next
+
+    def _atomic_replace_kv(
+        self,
+        head_key: str,
+        K_old: torch.Tensor,
+        V_old: torch.Tensor,
+        p_old: torch.Tensor,
+        k_cand: torch.Tensor,
+        v_cand: torch.Tensor,
+        p_new: torch.Tensor,
+        e_cand: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, float]:
+        """1-to-1 differentiable atomic in-place replacement with unmatched dummy & 1-step protection."""
+        bsz, n_grp, r_old, _ = K_old.shape
+        q_new = k_cand.shape[2]
+        device = K_old.device
+
+        e_old = self._project_conflict_keys(head_key, K_old, update_ema=False)
+        sim_e = torch.matmul(e_old, e_cand.transpose(-1, -2))  # (B, G, R_old, Q_new)
+        theta = torch.sigmoid(self.erase_theta_logits[head_key])
+        tau = F.softplus(self.erase_tau_logits[head_key]) + 1.0
+        M_ij = self._deadzone_erase_gate(sim_e, theta, tau)
+
+        v_old_u = F.normalize(V_old.transpose(-1, -2), p=2, dim=-1, eps=1e-6)
+        v_new_u = F.normalize(v_cand.transpose(-1, -2), p=2, dim=-1, eps=1e-6)
+        sim_v = torch.matmul(v_old_u, v_new_u.transpose(-1, -2))
+        u_theta = torch.sigmoid(self.update_v_theta_logits[head_key])
+        u_tau = F.softplus(self.update_v_tau_logits[head_key]) + 1.0
+        D_ij = torch.sigmoid(u_tau * (u_theta - sim_v))
+
+        C_ij = torch.sigmoid(8.0 * (p_new.unsqueeze(-2) - p_old.unsqueeze(-1) + 0.15))
+        R_ij = M_ij * D_ij * C_ij  # (B, G, R_old, Q_new)
+
+        k_rep = self.kv_atomic_k_rep_v if "v_proj" in head_key else self.kv_atomic_k_rep_up
+        k_rep = min(k_rep, r_old, q_new)
+        thresh = float(self.kv_atomic_match_threshold)
+
+        # Forward: hard greedy 1-to-1 matching above threshold, at most k_rep pairs
+        Z_hard = torch.zeros_like(R_ij)
+        row_avail = torch.ones((bsz, n_grp, r_old), device=device, dtype=torch.bool)
+        col_avail = torch.ones((bsz, n_grp, q_new), device=device, dtype=torch.bool)
+        b_idx = torch.arange(bsz, device=device).view(bsz, 1)
+        g_idx = torch.arange(n_grp, device=device).view(1, n_grp)
+
+        with torch.no_grad():
+            for _ in range(k_rep):
+                pair_avail = row_avail.unsqueeze(-1) & col_avail.unsqueeze(-2)
+                masked = R_ij.masked_fill(~pair_avail, -1.0)
+                flat_max, flat_idx = masked.view(bsz, n_grp, -1).max(dim=-1)
+                valid = flat_max >= thresh
+                if not bool(valid.any().item()):
+                    break
+                ri = flat_idx // q_new
+                cj = flat_idx % q_new
+                Z_hard[b_idx, g_idx, ri, cj] = torch.where(
+                    valid, torch.ones_like(flat_max), Z_hard[b_idx, g_idx, ri, cj]
+                )
+                row_avail[b_idx, g_idx, ri] = row_avail[b_idx, g_idx, ri] & (~valid)
+                col_avail[b_idx, g_idx, cj] = col_avail[b_idx, g_idx, cj] & (~valid)
+
+        # Backward: smooth 1-to-1 soft matching with zero-logit unmatched slack option
+        T_a = max(0.02, float(self.kv_atomic_temp))
+        logits = (R_ij - thresh) / T_a
+        zero_col = torch.zeros((bsz, n_grp, r_old, 1), device=device, dtype=logits.dtype)
+        zero_row = torch.zeros((bsz, n_grp, 1, q_new), device=device, dtype=logits.dtype)
+        p_row = torch.softmax(torch.cat([logits, zero_col], dim=-1), dim=-1)[..., :-1]
+        p_col = torch.softmax(torch.cat([logits, zero_row], dim=-2), dim=-2)[..., :-1, :]
+        Z_soft = p_row * p_col
+
+        Z_st = Z_hard + (Z_soft - Z_soft.detach())
+        d_i = Z_st.sum(dim=-1)  # forward: exact {0, 1}
+        K_old_star = (1.0 - d_i.unsqueeze(-1)) * K_old + torch.einsum("bgij,bgjd->bgid", Z_st, k_cand)
+        V_old_star = (1.0 - d_i.unsqueeze(-2)) * V_old + torch.einsum("bgij,bgdj->bgdi", Z_st, v_cand)
+
+        d_hard = Z_hard.sum(dim=-1) > 0.5
+        u_hard = Z_hard.sum(dim=-2) > 0.5
+        # Protect replaced slots for this step; NO blanket erase on unmatched old slots; mask consumed new candidates
+        p_old_adj = torch.where(d_hard, torch.full_like(p_old, 2.0), p_old)
+        p_new_adj = torch.where(u_hard, torch.full_like(p_new, -1.0), p_new)
+        replace_rate = float(d_hard.float().mean().item())
+        return K_old_star, V_old_star, p_old_adj, p_new_adj, R_ij, sim_e, replace_rate
 
     def _deadzone_erase_gate(
         self, sim: torch.Tensor, theta: torch.Tensor, tau: torch.Tensor
@@ -1581,7 +1910,9 @@ class DirectKVMemoryWriter(nn.Module):
                 ).index_select(1, idx_tensor)
                 if slot_idx is not None:
                     alpha_key_grp = alpha_key_grp.index_select(2, slot_idx)
-                e_cand = self._project_conflict_keys(head_key, k_cand)
+                # Update key EMA once per chunk on fresh candidates, then project conflict keys
+                k_cand_tilde, _, _ = self._transform_kv_keys(head_key, k_cand, update_ema=True)
+                e_cand = self._project_conflict_keys(head_key, k_cand, update_ema=True)
 
                 first_name = self.target_specs[indices[0]].name
                 has_prev = (
@@ -1590,6 +1921,9 @@ class DirectKVMemoryWriter(nn.Module):
                     and prev_memory.layers[first_name].K_bank is not None
                     and prev_memory.layers[first_name].V_raw is not None
                 )
+                replace_r_mat: Optional[torch.Tensor] = None
+                replace_sim_e: Optional[torch.Tensor] = None
+                replace_rate_val: Optional[float] = None
                 if not has_prev:
                     K_next = k_cand
                     V_next = v_cand
@@ -1615,41 +1949,67 @@ class DirectKVMemoryWriter(nn.Module):
                     )
                     p_old = self._score_importance(head_key, K_old, V_old)
                     p_new = self._score_importance(head_key, k_cand, v_cand)
-                    e_old = self._project_conflict_keys(head_key, K_old)
 
-                    sim_e = torch.matmul(e_old, e_cand.transpose(-1, -2))  # (B, G, R_old, Q_new)
-                    theta = torch.sigmoid(self.erase_theta_logits[head_key])
-                    tau = F.softplus(self.erase_tau_logits[head_key]) + 1.0
-                    g_match = self._deadzone_erase_gate(sim_e, theta, tau)
+                    if self.kv_atomic_replace:
+                        (
+                            K_old_eff,
+                            V_old_eff,
+                            p_old_adj,
+                            p_new_adj,
+                            replace_r_mat,
+                            replace_sim_e,
+                            replace_rate_val,
+                        ) = self._atomic_replace_kv(
+                            head_key, K_old, V_old, p_old, k_cand, v_cand, p_new, e_cand
+                        )
+                        K_pool = torch.cat([K_old_eff, k_cand], dim=2)
+                        V_pool = torch.cat([V_old_eff, v_cand], dim=3)
+                        p_pool = torch.cat([p_old_adj, p_new_adj], dim=2)
+                    else:
+                        e_old = self._project_conflict_keys(head_key, K_old, update_ema=False)
+                        sim_e = torch.matmul(e_old, e_cand.transpose(-1, -2))  # (B, G, R_old, Q_new)
+                        theta = torch.sigmoid(self.erase_theta_logits[head_key])
+                        tau = F.softplus(self.erase_tau_logits[head_key]) + 1.0
+                        g_match = self._deadzone_erase_gate(sim_e, theta, tau)
 
-                    v_old_u = F.normalize(V_old.transpose(-1, -2), p=2, dim=-1, eps=1e-6)
-                    v_new_u = F.normalize(v_cand.transpose(-1, -2), p=2, dim=-1, eps=1e-6)
-                    sim_v = torch.matmul(v_old_u, v_new_u.transpose(-1, -2))
-                    u_theta = torch.sigmoid(self.update_v_theta_logits[head_key])
-                    u_tau = F.softplus(self.update_v_tau_logits[head_key]) + 1.0
-                    g_update = torch.sigmoid(u_tau * (u_theta - sim_v))
+                        v_old_u = F.normalize(V_old.transpose(-1, -2), p=2, dim=-1, eps=1e-6)
+                        v_new_u = F.normalize(v_cand.transpose(-1, -2), p=2, dim=-1, eps=1e-6)
+                        sim_v = torch.matmul(v_old_u, v_new_u.transpose(-1, -2))
+                        u_theta = torch.sigmoid(self.update_v_theta_logits[head_key])
+                        u_tau = F.softplus(self.update_v_tau_logits[head_key]) + 1.0
+                        g_update = torch.sigmoid(u_tau * (u_theta - sim_v))
 
-                    e_mat = g_match * g_update
-                    c_old_max, best_j = e_mat.max(dim=-1)
-                    p_match_new = torch.gather(p_new, -1, best_j)
-                    accept_gate = torch.sigmoid(8.0 * (p_match_new - p_old + 0.15))
-                    eff_erase = c_old_max * accept_gate
-                    p_old_adj = p_old * (1.0 - eff_erase)
+                        e_mat = g_match * g_update
+                        c_old_max, best_j = e_mat.max(dim=-1)
+                        p_match_new = torch.gather(p_new, -1, best_j)
+                        accept_gate = torch.sigmoid(8.0 * (p_match_new - p_old + 0.15))
+                        eff_erase = c_old_max * accept_gate
+                        p_old_adj = p_old * (1.0 - eff_erase)
 
-                    c_new_max, best_i = e_mat.max(dim=-2)
-                    p_old_matched = torch.gather(p_old, -1, best_i)
-                    replace_boost = torch.sigmoid(12.0 * (c_new_max - 0.5)) * F.relu(
-                        p_old_matched + 0.05 - p_new
-                    )
-                    p_new_adj = (p_new + replace_boost).clamp(max=1.0)
+                        c_new_max, best_i = e_mat.max(dim=-2)
+                        p_old_matched = torch.gather(p_old, -1, best_i)
+                        replace_boost = torch.sigmoid(12.0 * (c_new_max - 0.5)) * F.relu(
+                            p_old_matched + 0.05 - p_new
+                        )
+                        p_new_adj = (p_new + replace_boost).clamp(max=1.0)
+                        replace_r_mat = e_mat * torch.sigmoid(
+                            8.0 * (p_new.unsqueeze(-2) - p_old.unsqueeze(-1) + 0.15)
+                        )
+                        replace_sim_e = sim_e
+                        replace_rate_val = float(eff_erase.detach().mean().item())
 
-                    K_pool = torch.cat([K_old, k_cand], dim=2)
-                    V_pool = torch.cat([V_old, v_cand], dim=3)
-                    p_pool = torch.cat([p_old_adj, p_new_adj], dim=2)
+                        K_pool = torch.cat([K_old, k_cand], dim=2)
+                        V_pool = torch.cat([V_old, v_cand], dim=3)
+                        p_pool = torch.cat([p_old_adj, p_new_adj], dim=2)
 
                     beta = self.diversity_beta_v if "v_proj" in head_key else self.diversity_beta_up
+                    K_pool_div = (
+                        self._transform_kv_keys(head_key, K_pool, update_ema=False)[0]
+                        if (self.kv_use_ema_centering or self.kv_metric_rank > 0)
+                        else None
+                    )
                     K_next, V_next = self._greedy_st_select(
-                        K_pool, V_pool, p_pool, r_keep=r_grp, beta=beta
+                        K_pool, V_pool, p_pool, r_keep=r_grp, beta=beta, K_div=K_pool_div
                     )
 
                 A_next, B_next = self.derive_read_ab(head_key, K_next, V_next)
@@ -1662,6 +2022,10 @@ class DirectKVMemoryWriter(nn.Module):
                         V_raw=V_next[:, local_i],
                         cand_e=e_cand[:, local_i],
                         cand_alpha_key=alpha_key_grp[:, local_i],
+                        cand_k_tilde=k_cand_tilde[:, local_i],
+                        replace_r_mat=replace_r_mat[:, local_i] if replace_r_mat is not None else None,
+                        replace_sim_e=replace_sim_e[:, local_i] if replace_sim_e is not None else None,
+                        replace_rate=replace_rate_val,
                     )
                 continue
 

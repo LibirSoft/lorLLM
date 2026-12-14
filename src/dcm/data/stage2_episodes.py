@@ -155,6 +155,7 @@ class Stage2EpisodeSampler:
         seed: int = 42,
         max_chunk_words: int = 160,
         probes_per_para: int = 6,
+        stage2b_curriculum: bool = False,
     ) -> None:
         if split not in SPLIT_POOLS:
             raise ValueError(f"Unknown split: {split!r}")
@@ -162,6 +163,7 @@ class Stage2EpisodeSampler:
         self.split = split
         self.seed = seed
         self.max_chunk_words = max_chunk_words
+        self.stage2b_curriculum = bool(stage2b_curriculum)
         self.rng = random.Random(seed)
         self.dense_n1 = OnlineSquadDenseSampler(
             squad_train=squad_src,
@@ -173,6 +175,31 @@ class Stage2EpisodeSampler:
 
     def sample_curriculum_num_chunks(self, step: int) -> int:
         r = self.rng.random()
+        if self.stage2b_curriculum:
+            # Astra Section 4.3 warm-started N8 curriculum
+            if step <= 400:
+                if r < 0.15:
+                    return 1
+                if r < 0.55:
+                    return 2
+                if r < 0.85:
+                    return 4
+                return 8
+            if step <= 1200:
+                if r < 0.15:
+                    return 1
+                if r < 0.40:
+                    return 2
+                if r < 0.70:
+                    return 4
+                return 8
+            if r < 0.10:
+                return 1
+            if r < 0.30:
+                return 2
+            if r < 0.60:
+                return 4
+            return 8
         if step <= 400:
             return 1 if r < 0.40 else 2
         if step <= 1400:
@@ -201,6 +228,17 @@ class Stage2EpisodeSampler:
         if num_chunks <= 1:
             return self.sample_n1()
         r = self.rng.random()
+        if self.stage2b_curriculum:
+            # Astra Section 4.3: 45% SQuAD all, 30% update/noop, 10% distractor, 10% open_vocab, 5% synth
+            if r < 0.45:
+                return self.sample_squad_all_chunks(num_chunks=num_chunks)
+            if r < 0.75:
+                return self.sample_sequential_update(num_chunks=num_chunks)
+            if r < 0.85:
+                return self.sample_distractor_recall(num_chunks=num_chunks)
+            if r < 0.95:
+                return self.sample_open_vocab_multi(num_chunks=num_chunks)
+            return self.sample_synthetic_multi(num_chunks=num_chunks)
         if r < 0.40:
             return self.sample_squad_all_chunks(num_chunks=num_chunks)
         if r < 0.65:
@@ -360,6 +398,22 @@ class Stage2EpisodeSampler:
         a_proj = projects[0]
 
         update_city = self.rng.random() < 0.5
+        phrasing_kind = "legacy"
+        is_noop = False
+
+        if self.stage2b_curriculum:
+            # Astra Section 4.3: 30% clean_overwrite, 20% explicit_correction, 35% reversed_order, 15% noop
+            pr = self.rng.random()
+            if pr < 0.30:
+                phrasing_kind = "clean_overwrite"
+            elif pr < 0.50:
+                phrasing_kind = "explicit_correction"
+            elif pr < 0.85:
+                phrasing_kind = "reversed_order"
+            else:
+                phrasing_kind = "noop"
+                is_noop = True
+
         if update_city:
             old_span = a_city_old
             new_span = a_city_new
@@ -367,11 +421,33 @@ class Stage2EpisodeSampler:
             upd_q = f"Which city does {ent_a} currently work in?"
             same_q = f"Which database system does {ent_a} maintain?"
             old_sent_a = f"Staff registry: {ent_a} works as {role_a} in {a_city_old} and maintains the {a_db_old} cluster for {a_proj}."
-            new_phrasings = (
-                f"Relocation update: {ent_a} has moved from {a_city_old} to {a_city_new} to continue leading {a_proj}.",
-                f"Roster revision: {ent_a} is now stationed in {a_city_new} instead of {a_city_old}.",
-                f"Transfer notice: {ent_a} relocated offices from {a_city_old} to {a_city_new}.",
-            )
+            if phrasing_kind == "clean_overwrite":
+                upd_sent = self.rng.choice((
+                    f"Relocation update: {ent_a} currently works in {a_city_new}.",
+                    f"Office update: {ent_a} is now based in {a_city_new} leading {a_proj}.",
+                ))
+            elif phrasing_kind == "explicit_correction":
+                upd_sent = self.rng.choice((
+                    f"Relocation update: {ent_a} has moved from {a_city_old} to {a_city_new} to continue leading {a_proj}.",
+                    f"Transfer notice: {ent_a} relocated offices from {a_city_old} to {a_city_new}.",
+                ))
+            elif phrasing_kind == "reversed_order":
+                upd_sent = self.rng.choice((
+                    f"Roster revision: {ent_a} is now stationed in {a_city_new} instead of {a_city_old}.",
+                    f"Directory correction: {ent_a} works in {a_city_new}, not {a_city_old}.",
+                ))
+            elif phrasing_kind == "noop":
+                upd_sent = self.rng.choice((
+                    f"Verification note: {ent_a} still works in {a_city_old}.",
+                    f"Roster check: {ent_a} remains stationed in {a_city_old} for {a_proj}.",
+                ))
+            else:
+                new_phrasings = (
+                    f"Relocation update: {ent_a} has moved from {a_city_old} to {a_city_new} to continue leading {a_proj}.",
+                    f"Roster revision: {ent_a} is now stationed in {a_city_new} instead of {a_city_old}.",
+                    f"Transfer notice: {ent_a} relocated offices from {a_city_old} to {a_city_new}.",
+                )
+                upd_sent = self.rng.choice(new_phrasings)
         else:
             old_span = a_db_old
             new_span = a_db_new
@@ -379,11 +455,33 @@ class Stage2EpisodeSampler:
             upd_q = f"Which database system does {ent_a} currently maintain?"
             same_q = f"Which city does {ent_a} work in?"
             old_sent_a = f"Staff registry: {ent_a} works as {role_a} in {a_city_old} and maintains the {a_db_old} cluster for {a_proj}."
-            new_phrasings = (
-                f"Infrastructure update: {ent_a} migrated from {a_db_old} to {a_db_new} as the primary database.",
-                f"System change: {ent_a} now maintains {a_db_new} instead of {a_db_old} for {a_proj}.",
-                f"Revision log: {ent_a}'s active database cluster switched from {a_db_old} to {a_db_new}.",
-            )
+            if phrasing_kind == "clean_overwrite":
+                upd_sent = self.rng.choice((
+                    f"Infrastructure update: {ent_a} currently maintains the {a_db_new} database.",
+                    f"System notice: {ent_a}'s primary database is now {a_db_new}.",
+                ))
+            elif phrasing_kind == "explicit_correction":
+                upd_sent = self.rng.choice((
+                    f"Infrastructure update: {ent_a} migrated from {a_db_old} to {a_db_new} as the primary database.",
+                    f"Revision log: {ent_a}'s active database cluster switched from {a_db_old} to {a_db_new}.",
+                ))
+            elif phrasing_kind == "reversed_order":
+                upd_sent = self.rng.choice((
+                    f"System change: {ent_a} now maintains {a_db_new} instead of {a_db_old} for {a_proj}.",
+                    f"Database correction: {ent_a} runs {a_db_new}, not {a_db_old}.",
+                ))
+            elif phrasing_kind == "noop":
+                upd_sent = self.rng.choice((
+                    f"Verification note: {ent_a} still maintains the {a_db_old} database.",
+                    f"Infrastructure check: {ent_a} continues maintaining {a_db_old} for {a_proj}.",
+                ))
+            else:
+                new_phrasings = (
+                    f"Infrastructure update: {ent_a} migrated from {a_db_old} to {a_db_new} as the primary database.",
+                    f"System change: {ent_a} now maintains {a_db_new} instead of {a_db_old} for {a_proj}.",
+                    f"Revision log: {ent_a}'s active database cluster switched from {a_db_old} to {a_db_new}.",
+                )
+                upd_sent = self.rng.choice(new_phrasings)
 
         old_sent_b = f"Partner profile: {ent_b} serves as {role_b} in {b_city}, programming mainly in {b_lang}."
         other_q = f"Which city does {ent_b} work in?"
@@ -391,6 +489,10 @@ class Stage2EpisodeSampler:
 
         if num_chunks <= 2:
             old_idx, new_idx = 0, 1
+        elif self.stage2b_curriculum:
+            # Allow 0, 1, or more post-update distractors across N=4 and N=8
+            old_idx = self.rng.randint(0, max(0, num_chunks - 2))
+            new_idx = self.rng.randint(old_idx + 1, num_chunks - 1)
         elif num_chunks <= 4:
             old_idx = self.rng.randint(0, max(0, num_chunks - 3))
             new_idx = self.rng.randint(old_idx + 1, max(old_idx + 1, num_chunks - 2))
@@ -398,36 +500,67 @@ class Stage2EpisodeSampler:
             old_idx = self.rng.randint(0, 2)
             new_idx = self.rng.randint(old_idx + 1, num_chunks - 3)
 
+        # Stage 2B distractor tail mix: 25% both clean, 15% old+sq, 20% new+sq, 40% both+sq
+        if self.stage2b_curriculum:
+            dr = self.rng.random()
+            if dr < 0.25:
+                old_has_sq, new_has_sq = False, False
+            elif dr < 0.40:
+                old_has_sq, new_has_sq = True, False
+            elif dr < 0.60:
+                old_has_sq, new_has_sq = False, True
+            else:
+                old_has_sq, new_has_sq = True, True
+        else:
+            old_has_sq, new_has_sq = True, True
+
+        def _embed_sent(core_sent: str, sq_body: str, include_sq: bool) -> str:
+            if not include_sq or not sq_body:
+                return core_sent
+            if not self.stage2b_curriculum:
+                return f"{core_sent} {sq_body}"
+            pos_r = self.rng.random()
+            if pos_r < 0.50:
+                return f"{core_sent} {sq_body}"
+            if pos_r < 0.75:
+                return f"{sq_body} {core_sent}"
+            # Middle insertion at sentence boundary if possible
+            mid_dot = sq_body.find(". ", len(sq_body) // 3)
+            if mid_dot != -1:
+                return f"{sq_body[: mid_dot + 1]} {core_sent} {sq_body[mid_dot + 2 :]}"
+            return f"{core_sent} {sq_body}"
+
         distractors, neg_pool = _sample_distinct_squad_paras(self.squad_src, num_chunks, self.rng)
         chunks: list[str] = []
         for i in range(num_chunks):
             d = distractors[i]
+            tail_words = self.rng.randint(30, 120) if self.stage2b_curriculum else 90
             d_text, d_body, _ = _window_squad_para(
                 title=d["title"],
                 context=d["context"],
                 qas=d["qas"],
                 anchor_qa=d["qas"][0],
-                max_words=90,
+                max_words=tail_words,
                 with_prefix=True,
             )
             if i == old_idx:
-                chunks.append(f"{old_sent_a} {old_sent_b} {d_body}")
+                chunks.append(_embed_sent(f"{old_sent_a} {old_sent_b}", d_body, old_has_sq))
             elif i == new_idx:
-                upd_sent = self.rng.choice(new_phrasings)
                 repeat_part = ""
-                if allow_repeat_confirm and self.rng.random() < 0.15:
+                if (not is_noop) and allow_repeat_confirm and self.rng.random() < 0.15:
                     repeat_part = f" Verification note: {ent_b} remains based in {b_city} using {b_lang}."
-                chunks.append(f"{upd_sent}{repeat_part} {d_body}")
+                chunks.append(_embed_sent(f"{upd_sent}{repeat_part}", d_body, new_has_sq))
             else:
                 chunks.append(d_text)
 
+        target_ans = old_span if is_noop else new_span
         updated_qa = EpisodeQA(
             question=upd_q,
-            answer=new_span,
-            task_type="update_new",
+            answer=target_ans,
+            task_type="update_noop" if is_noop else "update_new",
             source_chunk=new_idx,
             eval_chunk=num_chunks,
-            old_answer=old_span,
+            old_answer=None if is_noop else old_span,
             system_prompt=sys_qa,
             use_qa_header=True,
         )
@@ -502,9 +635,13 @@ class Stage2EpisodeSampler:
         update_spec = {
             "old_chunk_idx": old_idx,
             "new_chunk_idx": new_idx,
+            "is_noop": is_noop,
+            "phrasing": phrasing_kind,
             "updated_entity": ent_a,
             "updated_old_span": old_span,
-            "updated_new_span": new_span,
+            "updated_new_span": target_ans,
+            "same_entity_unchanged_spans": [unchanged_a_val],
+            "other_entity_spans": [ent_b, b_city, b_lang],
             "unchanged_spans": [ent_b, b_city, b_lang, unchanged_a_val],
             "updated_qa": updated_qa,
             "same_entity_unchanged_qa": same_qa,

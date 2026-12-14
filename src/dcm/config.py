@@ -99,6 +99,19 @@ class WriterConfig:
     update_v_theta_init: float = 0.85
     update_v_tau_init: float = 8.0
     importance_hidden_dim: int = 128
+    # Stage 2B: EMA key centering, low-rank folded metric, calibrated conflict, atomic replace
+    kv_use_ema_centering: bool = False
+    kv_ema_decay: float = 0.995
+    kv_center_gamma_max: float = 0.75
+    kv_center_gamma_ramp_steps: int = 400
+    kv_metric_rank: int = 0
+    kv_conflict_ema_centering: bool = False
+    kv_atomic_replace: bool = False
+    kv_atomic_k_rep_v: int = 4
+    kv_atomic_k_rep_up: int = 2
+    kv_atomic_temp_start: float = 0.20
+    kv_atomic_temp_end: float = 0.05
+    kv_atomic_match_threshold: float = 0.50
 
 
 @dataclass
@@ -185,6 +198,31 @@ class TrainConfig:
     lambda_neighbor: float = 0.0
     bptt_k: int = 0
     neg_kl_full_vocab: bool = True
+    # Stage 2B training options (all default off for B0 backwards compatibility)
+    stage2b_mode: bool = False
+    lr_importance_head: Optional[float] = None
+    lr_conflict_head: Optional[float] = None
+    lr_new_s2b_heads: Optional[float] = None
+    weight_update_new: float = 2.0
+    weight_same_entity_unchanged: float = 1.5
+    weight_other_entity_unchanged: float = 1.25
+    weight_noop: float = 1.25
+    weight_cf: float = 1.25
+    lambda_stale_margin: float = 0.0
+    stale_margin: float = 0.50
+    lambda_fp_erase: float = 0.0
+    fp_neg_margin: float = 0.55
+    lambda_replace: float = 0.0
+    lambda_noop: float = 0.0
+    lambda_orth_v: float = 0.0
+    lambda_orth_up: float = 0.0
+    orth_margin_v: float = 0.35
+    orth_margin_up: float = 0.40
+    lambda_center: float = 0.0
+    lambda_thin: float = 0.0
+    calibrate_ema_chunks: int = 0
+    strict_bf16_eval: bool = False
+    bf16_roundtrip_train_after_step: int = 0
 
 
 @dataclass

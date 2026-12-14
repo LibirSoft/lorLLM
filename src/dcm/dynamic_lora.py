@@ -43,6 +43,10 @@ class DynamicLayerState:
     E_bank: Optional[torch.Tensor] = None  # (batch, r_cur, erase_key_dim) centered erase keys
     cand_e: Optional[torch.Tensor] = None  # ephemeral (batch, r_cand, erase_key_dim) for L_match
     cand_alpha_key: Optional[torch.Tensor] = None  # ephemeral (batch, r_cand, seq_len) for L_match
+    cand_k_tilde: Optional[torch.Tensor] = None  # ephemeral (batch, r_cand, in_feat) for L_orth / L_center
+    replace_r_mat: Optional[torch.Tensor] = None  # ephemeral (batch, r_old, r_cand) atomic replace scores
+    replace_sim_e: Optional[torch.Tensor] = None  # ephemeral (batch, r_old, r_cand) conflict cosine sims
+    replace_rate: Optional[float] = None  # ephemeral scalar fraction of old slots hard-replaced
 
 
 class DynamicMemoryState:

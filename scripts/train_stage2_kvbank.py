@@ -31,6 +31,82 @@ from dcm.data.stage2_episodes import (
 from dcm.data.synthetic import format_chat_prompt
 from dcm.dynamic_lora import DynamicLayerState, DynamicMemoryState
 from dcm.model import DCMModel, load_base_model_and_tokenizer
+from dcm.stage2b_losses import (
+    compute_fp_erase_loss,
+    compute_match_loss_s2b,
+    compute_orth_and_center_loss,
+    compute_replace_and_noop_loss,
+    compute_stale_margin_loss,
+    compute_thin_memory_loss,
+    compute_weighted_qa_loss_s2b,
+)
+
+
+def _st_bf16_roundtrip_mem(mem: DynamicMemoryState) -> DynamicMemoryState:
+    """Straight-through BF16 rounding on persistent (K_bank, V_raw) for late-training alignment."""
+    return DynamicMemoryState(
+        layers={
+            name: DynamicLayerState(
+                B=st.B,
+                A=st.A,
+                K_bank=(
+                    st.K_bank + (st.K_bank.to(torch.bfloat16).float() - st.K_bank).detach()
+                    if st.K_bank is not None
+                    else None
+                ),
+                V_raw=(
+                    st.V_raw + (st.V_raw.to(torch.bfloat16).float() - st.V_raw).detach()
+                    if st.V_raw is not None
+                    else None
+                ),
+            )
+            for name, st in mem.layers.items()
+        }
+    )
+
+
+@torch.no_grad()
+def _run_stage2b_calibration(
+    dcm: DCMModel,
+    tokenizer: Any,
+    squad_train: SquadMultiChunkSource,
+    max_chunk_tokens: int,
+    num_chunks: int,
+    seed: int,
+    device: torch.device,
+) -> None:
+    """Calibrate EMA key means, PCA folded metric U, conflict EMA means, and erase thresholds."""
+    if num_chunks <= 0:
+        return
+    was_training = dcm.training
+    dcm.eval()
+    rng = random.Random(seed + 7777)
+    all_paras = [
+        f"{art['title']}: {p['context']}"
+        for art in squad_train.articles
+        for p in art["paras"]
+    ]
+    rng.shuffle(all_paras)
+    picked = all_paras[: min(num_chunks, len(all_paras))]
+
+    writer = dcm.writer
+    k_samples: dict[str, list[torch.Tensor]] = {hk: [] for hk, *_ in writer._group_specs}
+    bsz = 16
+    for start in range(0, len(picked), bsz):
+        sub = picked[start : start + bsz]
+        c_ids, c_mask = _tokenize_chunks(sub, tokenizer, max_chunk_tokens, device)
+        mem = dcm.write_memory(c_ids, c_mask, prev_memory=None)
+        for head_key, _in_f, _out_f, indices in writer._group_specs:
+            K_grp = torch.stack(
+                [mem.layers[writer.target_specs[i].name].K_bank.detach().float() for i in indices],
+                dim=1,
+            )
+            k_samples[head_key].append(K_grp)
+
+    stats = writer.calibrate_stage2b_buffers(k_samples)
+    print(f"[Stage 2B] Calibrated EMA/PCA/theta on {len(picked)} train chunks: {stats}", flush=True)
+    if was_training:
+        dcm.train()
 
 
 def _build_scheduler(
@@ -641,6 +717,7 @@ def _write_episodes_batch(
     max_chunk_tokens: int,
     device: torch.device,
     batch_size: int = 8,
+    strict_bf16: bool = False,
 ) -> list[DynamicMemoryState]:
     """Write uniform-length chunk lists in parallel batches of episodes."""
     if not chunks_list:
@@ -653,7 +730,11 @@ def _write_episodes_batch(
         for ci in range(n_c):
             c_ids, c_mask = _tokenize_chunks([ep[ci] for ep in sub], tokenizer, max_chunk_tokens, device)
             mem = dcm.write_memory(c_ids, c_mask, prev_memory=mem)
+            if strict_bf16:
+                mem = mem.strip_ephemeral().to(dtype=torch.bfloat16)
         assert mem is not None
+        if strict_bf16:
+            mem = dcm.writer.derive_memory_read_views(mem)
         out.extend(_split_batched_memory(mem, len(sub)))
     return out
 
@@ -684,6 +765,7 @@ def evaluate_stage2(
     device: torch.device,
     cached_baselines: Optional[dict[str, Any]] = None,
     run_module_ablation: bool = False,
+    strict_bf16: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     was_training = dcm.training
     prev_noise = dcm.writer.selection_noise_active
@@ -696,7 +778,7 @@ def evaluate_stage2(
     # 1. N=1 SQuAD (123 QAs) + Swapped (empty harm check)
     n1_eps = suites["val_n1"]
     n1_mems = _write_episodes_batch(
-        dcm, tokenizer, [ep.chunks for ep in n1_eps], max_chunk_tokens, device, batch_size=8
+        dcm, tokenizer, [ep.chunks for ep in n1_eps], max_chunk_tokens, device, batch_size=8, strict_bf16=strict_bf16
     )
     if "n1_empty" not in cached_baselines:
         cached_baselines["n1_empty"] = _eval_qas_batch(
@@ -733,7 +815,7 @@ def evaluate_stage2(
     for k_name, n_chunks in (("n2", 2), ("n4", 4), ("n8", 8)):
         eps_k: list[Stage2Episode] = suites[f"val_{k_name}"]
         mems_k = _write_episodes_batch(
-            dcm, tokenizer, [s2.episode.chunks for s2 in eps_k], max_chunk_tokens, device, batch_size=8
+            dcm, tokenizer, [s2.episode.chunks for s2 in eps_k], max_chunk_tokens, device, batch_size=8, strict_bf16=strict_bf16
         )
         if k_name == "n4":
             n4_eps, n4_mems = eps_k, mems_k
@@ -764,7 +846,7 @@ def evaluate_stage2(
                     seen_solo.add(ck)
                     solo_pairs.append((i, qa.source_chunk, s2.episode.chunks[qa.source_chunk]))
         solo_mems_list = _write_episodes_batch(
-            dcm, tokenizer, [[txt] for _, _, txt in solo_pairs], max_chunk_tokens, device, batch_size=16
+            dcm, tokenizer, [[txt] for _, _, txt in solo_pairs], max_chunk_tokens, device, batch_size=16, strict_bf16=strict_bf16
         )
         solo_cache = {
             (i, sc): mem_s for (i, sc, _), mem_s in zip(solo_pairs, solo_mems_list)
@@ -824,9 +906,13 @@ def evaluate_stage2(
         for ci, c_text in enumerate(s2.episode.chunks):
             c_ids, c_mask = _tokenize_chunks([c_text], tokenizer, max_chunk_tokens, device)
             mem_end = dcm.write_memory(c_ids, c_mask, prev_memory=mem_end)
+            if strict_bf16:
+                mem_end = mem_end.strip_ephemeral().to(dtype=torch.bfloat16)
             if ci == int(spec["old_chunk_idx"]):
-                mem_pre = mem_end
+                mem_pre = dcm.writer.derive_memory_read_views(mem_end) if strict_bf16 else mem_end
         assert mem_pre is not None and mem_end is not None
+        if strict_bf16:
+            mem_end = dcm.writer.derive_memory_read_views(mem_end)
         for pqa in spec["pre_update_unchanged_qas"]:
             pre_items.append((pqa, mem_pre))
         final_upd_new.append((spec["updated_qa"], mem_end))
@@ -847,7 +933,7 @@ def evaluate_stage2(
     # 4. Invented zero-prior check
     inv_eps = suites["val_invented"]
     inv_mems = _write_episodes_batch(
-        dcm, tokenizer, [ep.chunks for ep in inv_eps], max_chunk_tokens, device, batch_size=4
+        dcm, tokenizer, [ep.chunks for ep in inv_eps], max_chunk_tokens, device, batch_size=4, strict_bf16=strict_bf16
     )
     inv_res = _eval_qas_batch(
         dcm,
@@ -926,26 +1012,6 @@ def main() -> None:
         flush=True,
     )
 
-    new_names = dcm.writer.new_stage2_parameter_names()
-    new_params = [p for n, p in dcm.writer.named_parameters() if p.requires_grad and n in new_names]
-    pre_params = [p for n, p in dcm.writer.named_parameters() if p.requires_grad and n not in new_names]
-    print(
-        f"[Stage 2] Param groups: new_stage2={sum(p.numel() for p in new_params)/1e6:.2f}M (lr={cfg.train.lr_new_heads or cfg.train.lr}) | "
-        f"pretrained={sum(p.numel() for p in pre_params)/1e6:.2f}M (lr={cfg.train.lr_pretrained_writer or cfg.train.lr}, freeze_steps={cfg.train.freeze_pretrained_steps})",
-        flush=True,
-    )
-
-    lr_new = float(cfg.train.lr_new_heads or cfg.train.lr)
-    lr_pre = float(cfg.train.lr_pretrained_writer or cfg.train.lr)
-    optimizer = torch.optim.AdamW(
-        [
-            {"params": new_params, "lr": lr_new},
-            {"params": pre_params, "lr": lr_pre},
-        ],
-        weight_decay=cfg.train.weight_decay,
-    )
-    scheduler = _build_scheduler(optimizer, cfg.train.warmup_steps, cfg.train.max_steps)
-
     squad_train = SquadMultiChunkSource(split="train", seed=cfg.data.seed, max_chunk_words=cfg.data.max_chunk_words)
     squad_val = SquadMultiChunkSource(split="val", seed=cfg.data.seed, max_chunk_words=cfg.data.max_chunk_words)
     val_suites = build_stage2_val_suites(squad_val, seed=cfg.data.seed)
@@ -955,7 +1021,65 @@ def main() -> None:
         seed=cfg.data.seed + 1000,
         max_chunk_words=cfg.data.max_chunk_words,
         probes_per_para=cfg.data.probes_per_para,
+        stage2b_curriculum=bool(cfg.train.stage2b_mode),
     )
+
+    if cfg.train.stage2b_mode and cfg.train.calibrate_ema_chunks > 0:
+        _run_stage2b_calibration(
+            dcm=dcm,
+            tokenizer=tokenizer,
+            squad_train=squad_train,
+            max_chunk_tokens=cfg.data.max_chunk_tokens,
+            num_chunks=int(cfg.train.calibrate_ema_chunks),
+            seed=cfg.data.seed,
+            device=device,
+        )
+
+    if cfg.train.stage2b_mode:
+        pg_map = dcm.writer.stage2b_parameter_groups()
+        lr_s2b = float(cfg.train.lr_new_s2b_heads or 2e-4)
+        lr_conf = float(cfg.train.lr_conflict_head or 1e-4)
+        lr_imp = float(cfg.train.lr_importance_head or 5e-5)
+        lr_pre = float(cfg.train.lr_pretrained_writer or 2e-5)
+        opt_groups = []
+        for g_name, g_lr in (
+            ("new_s2b", lr_s2b),
+            ("conflict", lr_conf),
+            ("importance", lr_imp),
+            ("pretrained", lr_pre),
+        ):
+            if pg_map[g_name]:
+                opt_groups.append({"params": pg_map[g_name], "lr": g_lr, "name": g_name})
+        pre_params = pg_map["pretrained"]
+        print(
+            f"[Stage 2B] Param groups: "
+            + " | ".join(
+                f"{g['name']}={sum(p.numel() for p in g['params'])/1e6:.2f}M (lr={g['lr']})"
+                for g in opt_groups
+            )
+            + f" | freeze_pretrained={cfg.train.freeze_pretrained_steps}",
+            flush=True,
+        )
+        optimizer = torch.optim.AdamW(opt_groups, weight_decay=cfg.train.weight_decay)
+    else:
+        new_names = dcm.writer.new_stage2_parameter_names()
+        new_params = [p for n, p in dcm.writer.named_parameters() if p.requires_grad and n in new_names]
+        pre_params = [p for n, p in dcm.writer.named_parameters() if p.requires_grad and n not in new_names]
+        print(
+            f"[Stage 2] Param groups: new_stage2={sum(p.numel() for p in new_params)/1e6:.2f}M (lr={cfg.train.lr_new_heads or cfg.train.lr}) | "
+            f"pretrained={sum(p.numel() for p in pre_params)/1e6:.2f}M (lr={cfg.train.lr_pretrained_writer or cfg.train.lr}, freeze_steps={cfg.train.freeze_pretrained_steps})",
+            flush=True,
+        )
+        lr_new = float(cfg.train.lr_new_heads or cfg.train.lr)
+        lr_pre = float(cfg.train.lr_pretrained_writer or cfg.train.lr)
+        optimizer = torch.optim.AdamW(
+            [
+                {"params": new_params, "lr": lr_new, "name": "new_stage2"},
+                {"params": pre_params, "lr": lr_pre, "name": "pretrained"},
+            ],
+            weight_decay=cfg.train.weight_decay,
+        )
+    scheduler = _build_scheduler(optimizer, cfg.train.warmup_steps, cfg.train.max_steps)
     print(
         f"[Data] SQuAD train paras={len(squad_train.articles)} | "
         f"Val N1={sum(len(e.final_qas) for e in val_suites['val_n1'])}, "
@@ -982,6 +1106,7 @@ def main() -> None:
             device=device,
             cached_baselines=cached_baselines,
             run_module_ablation=do_abl,
+            strict_bf16=bool(cfg.train.strict_bf16_eval),
         )
         n1 = rep["n1"]
         n2 = rep["multi"]["n2"]
@@ -1037,7 +1162,16 @@ def main() -> None:
 
     t_log = time.time()
     acc_loss = acc_kd = acc_lm = acc_neg = acc_match = acc_tok = acc_b = 0.0
+    acc_stale = acc_fp = acc_rep = acc_noop = acc_orth_v = acc_orth_up = acc_ctr = acc_thin = acc_fp_rate = 0.0
     all_writer_params = dcm.writer_parameters()
+    thin_rng = random.Random(cfg.train.seed + 9999)
+    qa_weight_map = {
+        "update_new": float(cfg.train.weight_update_new),
+        "update_same_entity_unchanged": float(cfg.train.weight_same_entity_unchanged),
+        "update_other_entity_unchanged": float(cfg.train.weight_other_entity_unchanged),
+        "update_noop": float(cfg.train.weight_noop),
+        "squad_cf": float(cfg.train.weight_cf),
+    }
 
     for step in range(1, cfg.train.max_steps + 1):
         if freeze_steps > 0 and step == freeze_steps + 1:
@@ -1052,9 +1186,22 @@ def main() -> None:
             + prog * (cfg.writer.selection_temp_end - cfg.writer.selection_temp_start)
         )
         dcm.writer.selection_noise_active = step <= int(cfg.writer.selection_noise_steps)
+        if cfg.writer.kv_use_ema_centering:
+            ramp_steps = int(cfg.writer.kv_center_gamma_ramp_steps)
+            dcm.writer.set_center_ramp_factor(1.0 if ramp_steps <= 0 else min(1.0, float(step) / float(ramp_steps)))
+        if cfg.writer.kv_atomic_replace:
+            dcm.writer.kv_atomic_temp = (
+                cfg.writer.kv_atomic_temp_start
+                + prog * (cfg.writer.kv_atomic_temp_end - cfg.writer.kv_atomic_temp_start)
+            )
+        use_bf16_rt = (
+            cfg.train.bf16_roundtrip_train_after_step > 0
+            and step >= int(cfg.train.bf16_roundtrip_train_after_step)
+        )
 
         optimizer.zero_grad(set_to_none=True)
         st_loss = st_kd = st_lm = st_neg = st_match = st_tok = st_b = 0.0
+        st_stale = st_fp = st_rep = st_noop = st_orth_v = st_orth_up = st_ctr = st_thin = st_fp_rate = 0.0
         n_chunks_used = 1
 
         for _ in range(cfg.train.grad_accum_steps):
@@ -1072,10 +1219,57 @@ def main() -> None:
 
             mem: Optional[DynamicMemoryState] = None
             mid_loss_total = torch.zeros((), device=device, dtype=torch.float32)
+            chunk_k_tildes: list[dict[str, torch.Tensor]] = []
+            step_sim_e_records: list[tuple[int, dict[str, torch.Tensor]]] = []
+            step_r_mat_records: list[tuple[int, dict[str, torch.Tensor]]] = []
+            unrelated_e_protos: dict[str, list[torch.Tensor]] = {}
+            unrel_rep_rates: list[float] = []
+
+            need_orth = cfg.train.lambda_orth_v > 0.0 or cfg.train.lambda_orth_up > 0.0 or cfg.train.lambda_center > 0.0
+            need_fp = cfg.train.lambda_fp_erase > 0.0
+            need_rep = cfg.train.lambda_replace > 0.0 or cfg.train.lambda_noop > 0.0
+
             for c_idx in range(n_chunks_used):
                 c_texts = [s2.episode.chunks[c_idx] for s2 in s2_batch]
                 c_ids, c_mask = _tokenize_chunks(c_texts, tokenizer, cfg.data.max_chunk_tokens, device)
                 mem = dcm.write_memory(c_ids, c_mask, prev_memory=mem)
+
+                if need_orth:
+                    chunk_k_tildes.append(
+                        {
+                            lname: st.cand_k_tilde
+                            for lname, st in mem.layers.items()
+                            if st.cand_k_tilde is not None
+                        }
+                    )
+                if c_idx > 0:
+                    if need_fp:
+                        step_sim_e_records.append(
+                            (
+                                c_idx,
+                                {
+                                    lname: st.replace_sim_e
+                                    for lname, st in mem.layers.items()
+                                    if st.replace_sim_e is not None
+                                },
+                            )
+                        )
+                    if need_rep:
+                        step_r_mat_records.append(
+                            (
+                                c_idx,
+                                {
+                                    lname: st.replace_r_mat
+                                    for lname, st in mem.layers.items()
+                                    if st.replace_r_mat is not None
+                                },
+                            )
+                        )
+                    if all(s2.update_spec is None for s2 in s2_batch):
+                        rates = [st.replace_rate for st in mem.layers.values() if st.replace_rate is not None]
+                        if rates:
+                            unrel_rep_rates.append(sum(rates) / len(rates))
+
                 for b_i in range(len(s2_batch)):
                     if (b_i, c_idx) in needed_chunks:
                         captured_cand_chunks[(b_i, c_idx)] = (
@@ -1086,6 +1280,14 @@ def main() -> None:
                                 if st.cand_e is not None and st.cand_alpha_key is not None
                             },
                         )
+                    elif cfg.train.stage2b_mode and s2_batch[b_i].update_spec is None:
+                        for lname, st in mem.layers.items():
+                            if st.cand_e is not None and len(unrelated_e_protos.get(lname, [])) < 2:
+                                proto_u = F.normalize(st.cand_e[b_i].mean(dim=0), p=2, dim=-1, eps=1e-6)
+                                unrelated_e_protos.setdefault(lname, []).append(proto_u)
+
+                if use_bf16_rt:
+                    mem = _st_bf16_roundtrip_mem(mem)
 
                 if (
                     cfg.train.bptt_k > 0
@@ -1121,12 +1323,13 @@ def main() -> None:
                     mem = mem.detach()
 
             assert mem is not None
+            if use_bf16_rt:
+                mem = dcm.writer.derive_memory_read_views(mem)
             qa_items = [
                 (b_i, "\n".join(s2.episode.chunks), qa)
                 for b_i, s2 in enumerate(s2_batch)
                 for qa in s2.episode.final_qas
             ]
-            # Cap oversized N=8 QA block cleanly if needed while keeping all chunks represented
             if len(qa_items) > 16:
                 qa_items = qa_items[:16]
             qa_blk = _encode_qa_block_flat(
@@ -1137,17 +1340,30 @@ def main() -> None:
                 cfg.model.enable_thinking,
                 device,
             )
-            qa_loss, stats = _compute_weighted_qa_loss(
-                dcm,
-                qa_blk,
-                mem,
-                cfg.train.lambda_kd,
-                cfg.train.lambda_lm,
-                cfg.train.lambda_neighbor,
-                cfg.train.kd_top_k or 64,
-                cfg.train.kd_temperature,
-                device,
-            )
+            if cfg.train.stage2b_mode:
+                qa_loss, stats = compute_weighted_qa_loss_s2b(
+                    dcm=dcm,
+                    block=qa_blk,
+                    mem=mem,
+                    lambda_kd=cfg.train.lambda_kd,
+                    lambda_lm=cfg.train.lambda_lm,
+                    kd_top_k=cfg.train.kd_top_k or 64,
+                    kd_temperature=cfg.train.kd_temperature,
+                    qa_weight_map=qa_weight_map,
+                    device=device,
+                )
+            else:
+                qa_loss, stats = _compute_weighted_qa_loss(
+                    dcm,
+                    qa_blk,
+                    mem,
+                    cfg.train.lambda_kd,
+                    cfg.train.lambda_lm,
+                    cfg.train.lambda_neighbor,
+                    cfg.train.kd_top_k or 64,
+                    cfg.train.kd_temperature,
+                    device,
+                )
 
             neg_pairs: list[tuple[EpisodeQA, int]] = []
             max_neg = int(cfg.train.neg_query_count) * len(s2_batch)
@@ -1171,15 +1387,94 @@ def main() -> None:
                 else qa_loss.new_zeros(())
             )
 
-            match_loss = (
-                _compute_match_loss(
-                    captured_cand_chunks,
-                    s2_batch,
-                    tokenizer,
-                    cfg.data.max_chunk_tokens,
-                    device,
+            if cfg.train.lambda_match > 0.0:
+                if cfg.train.stage2b_mode:
+                    match_loss = compute_match_loss_s2b(
+                        captured_cand_chunks=captured_cand_chunks,
+                        unrelated_e_protos=unrelated_e_protos,
+                        episodes=s2_batch,
+                        tokenizer=tokenizer,
+                        build_span_mask_fn=_build_span_token_mask,
+                        pool_proto_fn=_pool_conflict_proto,
+                        max_chunk_tokens=cfg.data.max_chunk_tokens,
+                        device=device,
+                        tau_match=0.10,
+                    )
+                else:
+                    match_loss = _compute_match_loss(
+                        captured_cand_chunks,
+                        s2_batch,
+                        tokenizer,
+                        cfg.data.max_chunk_tokens,
+                        device,
+                    )
+            else:
+                match_loss = qa_loss.new_zeros(())
+
+            stale_loss = (
+                compute_stale_margin_loss(
+                    dcm=dcm,
+                    tokenizer=tokenizer,
+                    episodes=s2_batch,
+                    mem=mem,
+                    max_query_tokens=cfg.data.max_query_tokens,
+                    enable_thinking=cfg.model.enable_thinking,
+                    margin=cfg.train.stale_margin,
+                    device=device,
                 )
-                if cfg.train.lambda_match > 0.0
+                if cfg.train.lambda_stale_margin > 0.0
+                else qa_loss.new_zeros(())
+            )
+
+            if need_orth:
+                orth_v_loss, orth_up_loss, center_loss = compute_orth_and_center_loss(
+                    chunk_k_tildes=chunk_k_tildes,
+                    episodes=s2_batch,
+                    margin_v=cfg.train.orth_margin_v,
+                    margin_up=cfg.train.orth_margin_up,
+                    device=device,
+                )
+            else:
+                orth_v_loss = orth_up_loss = center_loss = qa_loss.new_zeros(())
+
+            if need_fp:
+                fp_loss, _ = compute_fp_erase_loss(
+                    step_sim_e_records=step_sim_e_records,
+                    episodes=s2_batch,
+                    fp_neg_margin=cfg.train.fp_neg_margin,
+                    device=device,
+                )
+            else:
+                fp_loss = qa_loss.new_zeros(())
+
+            if need_rep:
+                rep_loss, noop_loss = compute_replace_and_noop_loss(
+                    step_r_mat_records=step_r_mat_records,
+                    captured_cand_chunks=captured_cand_chunks,
+                    episodes=s2_batch,
+                    tokenizer=tokenizer,
+                    build_span_mask_fn=_build_span_token_mask,
+                    max_chunk_tokens=cfg.data.max_chunk_tokens,
+                    k_rep_v=cfg.writer.kv_atomic_k_rep_v,
+                    k_rep_up=cfg.writer.kv_atomic_k_rep_up,
+                    device=device,
+                )
+            else:
+                rep_loss = noop_loss = qa_loss.new_zeros(())
+
+            thin_active = cfg.train.lambda_thin > 0.0 and (step > freeze_steps)
+            thin_loss = (
+                compute_thin_memory_loss(
+                    dcm=dcm,
+                    tokenizer=tokenizer,
+                    episodes=s2_batch,
+                    max_chunk_tokens=cfg.data.max_chunk_tokens,
+                    max_query_tokens=cfg.data.max_query_tokens,
+                    enable_thinking=cfg.model.enable_thinking,
+                    rng=thin_rng,
+                    device=device,
+                )
+                if thin_active
                 else qa_loss.new_zeros(())
             )
 
@@ -1188,6 +1483,14 @@ def main() -> None:
                 + mid_loss_total
                 + float(cfg.train.lambda_neg_kl) * neg_kl
                 + float(cfg.train.lambda_match) * match_loss
+                + float(cfg.train.lambda_stale_margin) * stale_loss
+                + float(cfg.train.lambda_fp_erase) * fp_loss
+                + float(cfg.train.lambda_replace) * rep_loss
+                + float(cfg.train.lambda_noop) * noop_loss
+                + float(cfg.train.lambda_orth_v) * orth_v_loss
+                + float(cfg.train.lambda_orth_up) * orth_up_loss
+                + float(cfg.train.lambda_center) * center_loss
+                + float(cfg.train.lambda_thin) * thin_loss
             )
             if total_loss.requires_grad:
                 (total_loss / float(cfg.train.grad_accum_steps)).backward()
@@ -1198,12 +1501,22 @@ def main() -> None:
             st_lm += float(stats["lm_loss"]) / g_div
             st_neg += float(neg_kl.detach().item()) / g_div
             st_match += float(match_loss.detach().item()) / g_div
+            st_stale += float(stale_loss.detach().item()) / g_div
+            st_fp += float(fp_loss.detach().item()) / g_div
+            st_rep += float(rep_loss.detach().item()) / g_div
+            st_noop += float(noop_loss.detach().item()) / g_div
+            st_orth_v += float(orth_v_loss.detach().item()) / g_div
+            st_orth_up += float(orth_up_loss.detach().item()) / g_div
+            st_ctr += float(center_loss.detach().item()) / g_div
+            st_thin += float(thin_loss.detach().item()) / g_div
+            st_fp_rate += (sum(unrel_rep_rates) / max(1, len(unrel_rep_rates))) / g_div
             st_tok += float(stats["token_acc"]) / g_div
             st_b += mem.mean_b_norm() / g_div
 
         grad_params = [p for p in all_writer_params if p.grad is not None]
+        grad_norm_val = 0.0
         if grad_params:
-            torch.nn.utils.clip_grad_norm_(grad_params, cfg.train.grad_clip)
+            grad_norm_val = float(torch.nn.utils.clip_grad_norm_(grad_params, cfg.train.grad_clip).item())
             optimizer.step()
         scheduler.step()
 
@@ -1212,6 +1525,15 @@ def main() -> None:
         acc_lm += st_lm
         acc_neg += st_neg
         acc_match += st_match
+        acc_stale += st_stale
+        acc_fp += st_fp
+        acc_rep += st_rep
+        acc_noop += st_noop
+        acc_orth_v += st_orth_v
+        acc_orth_up += st_orth_up
+        acc_ctr += st_ctr
+        acc_thin += st_thin
+        acc_fp_rate += st_fp_rate
         acc_tok += st_tok
         acc_b += st_b
 
@@ -1226,23 +1548,42 @@ def main() -> None:
                 "lm": acc_lm / n_log,
                 "neg": acc_neg / n_log,
                 "match": acc_match / n_log,
+                "stale": acc_stale / n_log,
+                "fp": acc_fp / n_log,
+                "rep": acc_rep / n_log,
+                "noop": acc_noop / n_log,
+                "orth_v": acc_orth_v / n_log,
+                "orth_up": acc_orth_up / n_log,
+                "ctr": acc_ctr / n_log,
+                "thin": acc_thin / n_log,
+                "unrel_fp_rate": acc_fp_rate / n_log,
+                "grad_norm": grad_norm_val,
                 "tok_acc": acc_tok / n_log,
                 "b_norm": acc_b / n_log,
                 "temp": dcm.writer.selection_temp,
+                "atomic_temp": dcm.writer.kv_atomic_temp,
+                "center_ramp": float(dcm.writer.kv_center_ramp_factor.item()),
                 "lr_new": optimizer.param_groups[0]["lr"],
-                "lr_pre": optimizer.param_groups[1]["lr"] if step > freeze_steps else 0.0,
+                "lr_pre": optimizer.param_groups[-1]["lr"] if step > freeze_steps else 0.0,
                 "sec_per_step": sec_per_step,
             }
             with metrics_path.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(row) + "\n")
+            s2b_extra = (
+                f" st={row['stale']:.3f} fp={row['fp']:.3f} rep={row['rep']:.3f} "
+                f"ov={row['orth_v']:.3f} ou={row['orth_up']:.3f} th={row['thin']:.3f} fpr={row['unrel_fp_rate']*100:.2f}%"
+                if cfg.train.stage2b_mode
+                else ""
+            )
             print(
                 f"[step {step:4d}/{cfg.train.max_steps}] loss={row['loss']:.4f} "
-                f"(kd={row['kd']:.4f} lm={row['lm']:.4f} neg={row['neg']:.4f} match={row['match']:.4f}) | "
-                f"tok_acc={row['tok_acc']*100:.1f}% | T={row['temp']:.3f} | b_norm={row['b_norm']:.2f} | "
+                f"(kd={row['kd']:.4f} lm={row['lm']:.4f} neg={row['neg']:.4f} match={row['match']:.4f}{s2b_extra}) | "
+                f"tok_acc={row['tok_acc']*100:.1f}% | g={grad_norm_val:.2f} | T={row['temp']:.3f} | b_norm={row['b_norm']:.2f} | "
                 f"{sec_per_step:.2f}s/step",
                 flush=True,
             )
             acc_loss = acc_kd = acc_lm = acc_neg = acc_match = acc_tok = acc_b = 0.0
+            acc_stale = acc_fp = acc_rep = acc_noop = acc_orth_v = acc_orth_up = acc_ctr = acc_thin = acc_fp_rate = 0.0
             t_log = time.time()
 
         if step % cfg.train.eval_every == 0:

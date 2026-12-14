@@ -1,0 +1,121 @@
+model:
+  model_name: "Qwen/Qwen3-0.6B"
+  dtype: "bfloat16"
+  enable_thinking: false
+
+lora:
+  target_modules:
+    - "self_attn.v_proj"
+    - "mlp.up_proj"
+  layer_indices: null
+  static_rank: 0
+  static_alpha: 0.0
+  dynamic_rank: 32
+  dynamic_alpha: 32.0
+  dynamic_rank_by_module:
+    self_attn.v_proj: 32
+    mlp.up_proj: 8
+  dynamic_mode: "dynamic_ab"
+
+writer:
+  writer_type: "direct_kv"
+  recurrence_mode: "kv_bank"
+  writer_dim: 512
+  num_heads: 8
+  num_layers: 2
+  dropout: 0.0
+  a_init_scale: 0.02
+  b_init_scale: 0.002
+  pos_prior_init_scale: 8.0
+  val_skip_init: 0.02
+  val_span_conv_kernel: 5
+  bidir_chunk_layers: 2
+  whitened_keys: true
+  key_ridge_init: 0.1
+  key_ridge_floor: 0.02
+  use_input_layernorm: true
+  key_scale_init: 2.0
+  per_layer_film: true
+  learnable_router_temp: true
+  router_temp_init: 1.5
+  decoupled_key_router: true
+  use_target_outputs: true
+  val_base_skip_init: 0.25
+  max_memory_norm: 80.0
+  attn_diversity_weight: 0.0
+  folded_key_metric_rank: 0
+  eviction_age_penalty: 0.0
+  use_intra_dedup: false
+  chunk_write_topk: null
+  erase_key_dim: 64
+  erase_theta_init: 0.80
+  erase_tau_init: 16.0
+  erase_deadzone_margin: 0.06
+  update_v_theta_init: 0.85
+  update_v_tau_init: 8.0
+  importance_hidden_dim: 128
+  selection_temp_start: 0.20
+  selection_temp_end: 0.06
+  diversity_beta_v: 0.10
+  diversity_beta_up: 0.05
+  selection_noise_std: 0.01
+  selection_noise_steps: 200
+  # B1: EMA key centering + rank-32 folded metric ONLY
+  kv_use_ema_centering: true
+  kv_ema_decay: 0.995
+  kv_center_gamma_max: 0.75
+  kv_center_gamma_ramp_steps: 400
+  kv_metric_rank: 32
+  kv_conflict_ema_centering: false
+  kv_atomic_replace: false
+
+data:
+  max_chunk_words: 160
+  max_chunk_tokens: 256
+  max_query_tokens: 224
+  max_teacher_tokens: 2560
+  probes_per_para: 6
+  seed: 42
+
+train:
+  output_dir: "runs/phase4_s2b_b1_geometry"
+  init_from: "runs/phase4_s2_v32_up8_kvbank/best.pt"
+  stage2b_mode: true
+  batch_size: 2
+  grad_accum_steps: 4
+  lr: 0.0002
+  lr_pretrained_writer: 0.00002
+  lr_importance_head: 0.00005
+  lr_conflict_head: 0.0001
+  lr_new_s2b_heads: 0.0002
+  freeze_pretrained_steps: 200
+  weight_decay: 0.01
+  warmup_steps: 150
+  max_steps: 800
+  eval_every: 200
+  log_every: 25
+  grad_clip: 1.0
+  lambda_kd: 1.0
+  lambda_lm: 1.0
+  lambda_neg_kl: 0.25
+  neg_kl_full_vocab: true
+  neg_query_count: 2
+  lambda_match: 0.15
+  lambda_stale_margin: 0.0
+  lambda_fp_erase: 0.0
+  lambda_replace: 0.0
+  lambda_noop: 0.0
+  lambda_orth_v: 0.05
+  lambda_orth_up: 0.05
+  orth_margin_v: 0.35
+  orth_margin_up: 0.40
+  lambda_center: 0.01
+  lambda_thin: 0.0
+  calibrate_ema_chunks: 512
+  strict_bf16_eval: true
+  bf16_roundtrip_train_after_step: 0
+  kd_temperature: 1.0
+  kd_top_k: 64
+  max_new_tokens: 24
+  bptt_k: 0
+  seed: 42
