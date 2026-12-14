@@ -985,6 +985,7 @@ def main() -> None:
     parser.add_argument("--batch-size", type=int, default=None)
     parser.add_argument("--grad-accum-steps", type=int, default=None)
     parser.add_argument("--freeze-steps", type=int, default=None)
+    parser.add_argument("--skip-step0-eval", action="store_true")
     args = parser.parse_args()
 
     cfg = load_config(args.config)
@@ -1160,7 +1161,8 @@ def main() -> None:
             dcm.save_checkpoint(out_dir / "best.pt", extra={"step": step_idx, "eval": rep, "score": score})
             print(f"[Checkpoint] New best.pt saved at step={step_idx} (Score={best_score:.1f})", flush=True)
 
-    log_eval(0)
+    if not args.skip_step0_eval:
+        log_eval(0)
     dcm.train()
 
     freeze_steps = int(cfg.train.freeze_pretrained_steps)
@@ -1503,7 +1505,7 @@ def main() -> None:
             # Free the main N-chunk BPTT graph before building the separate L_thin graph
             del total_loss_main, qa_loss, mid_loss_total, neg_kl, match_loss, stale_loss
             del fp_loss, rep_loss, noop_loss, orth_v_loss, orth_up_loss, center_loss, mem
-            del chunk_k_tilde_list, chunk_sim_e_list, chunk_replace_records, all_match_sims, all_match_targets
+            del chunk_k_tildes, step_sim_e_records, step_r_mat_records, captured_cand_chunks, unrelated_e_protos
 
             thin_active = cfg.train.lambda_thin > 0.0 and (step > freeze_steps)
             thin_val = 0.0
