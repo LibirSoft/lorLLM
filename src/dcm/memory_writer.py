@@ -922,8 +922,9 @@ class DirectKVMemoryWriter(nn.Module):
                 else:
                     mu.mul_(self.kv_ema_decay).add_(batch_mean, alpha=1.0 - self.kv_ema_decay)
             if self.kv_use_ema_centering:
-                gamma_eff = torch.sigmoid(self.kv_center_gamma_logits[head_key]) * self.kv_center_ramp_factor
-                z = K_raw - gamma_eff * mu
+                gamma_eff = torch.sigmoid(self.kv_center_gamma_logits[head_key]) * self.kv_center_ramp_factor.detach()
+                mu_snap = mu.detach().clone()
+                z = K_raw - gamma_eff * mu_snap
 
         if self.kv_metric_rank > 0 and head_key in self.kv_metric_u:
             Q, _ = torch.linalg.qr(self.kv_metric_u[head_key].float(), mode="reduced")  # (D, r_m)
@@ -1126,7 +1127,7 @@ class DirectKVMemoryWriter(nn.Module):
         self, head_key: str, K_in: torch.Tensor, update_ema: bool = False
     ) -> torch.Tensor:
         if self.kv_conflict_ema_centering and hasattr(self, f"key_ema_mean_{head_key}"):
-            mu_k = getattr(self, f"key_ema_mean_{head_key}")
+            mu_k = getattr(self, f"key_ema_mean_{head_key}").detach().clone()
             k_in_c = K_in - mu_k
         else:
             k_in_c = K_in
@@ -1142,7 +1143,7 @@ class DirectKVMemoryWriter(nn.Module):
                     ready_e.fill_(True)
                 else:
                     mu_e.mul_(self.kv_ema_decay).add_(batch_mean_e, alpha=1.0 - self.kv_ema_decay)
-            u = u - mu_e
+            u = u - mu_e.detach().clone()
         return F.normalize(u, p=2, dim=-1, eps=1e-6)
 
     def _greedy_st_select(

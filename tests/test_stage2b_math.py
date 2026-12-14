@@ -331,6 +331,38 @@ class TestStage2BMath(unittest.TestCase):
         for required in ("clean_overwrite", "explicit_correction", "reversed_order", "noop"):
             self.assertGreater(phrasings[required], 5, f"Missing phrasing {required}: {phrasings}")
 
+    def test_multichunk_bptt_no_inplace_ema_error(self) -> None:
+        torch.manual_seed(99)
+        w = _make_tiny_writer(
+            kv_use_ema_centering=True,
+            kv_metric_rank=4,
+            kv_conflict_ema_centering=True,
+            kv_atomic_replace=True,
+            ramp_steps=0,
+        )
+        w.train()
+        w.set_center_ramp_factor(0.5)
+        w.kv_atomic_temp = 0.15
+        mask = torch.ones(2, 8, dtype=torch.long)
+        mem = None
+        for _ in range(4):
+            hs = [torch.randn(2, 8, 32) for _ in range(3)]
+            mem = w(hs, mask, prev_memory=mem)
+        assert mem is not None
+        thin = w.select_thin_memory(mem, r_v=4, r_up=1)
+        loss = sum(
+            st.A.square().mean() + st.B.square().mean()
+            for st in mem.layers.values()
+        ) + sum(
+            st.A.square().mean() + st.B.square().mean()
+            for st in thin.layers.values()
+        )
+        loss.backward()
+        self.assertGreater(
+            sum(p.grad.abs().sum().item() for p in w.parameters() if p.grad is not None),
+            0.0,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
