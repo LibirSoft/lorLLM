@@ -635,11 +635,22 @@ def _eval_qas_batch(
             else dcm.manager.with_memory(mem_batch, enable_static=False)
         )
         with ctx_mgr:
-            out = dcm.base_model(
-                input_ids=in_ids.to(device), attention_mask=in_mask.to(device), use_cache=False
-            )
-            shift_logits = out.logits[:, :-1, :]
             shift_labels = in_lbls[:, 1:].to(device)
+            backbone = getattr(dcm.base_model, "model", None)
+            lm_head = getattr(dcm.base_model, "lm_head", None)
+            if backbone is not None and lm_head is not None:
+                body = backbone(
+                    input_ids=in_ids.to(device), attention_mask=in_mask.to(device), use_cache=False
+                )
+                last_h = body.last_hidden_state[:, :-1, :]
+                per_b_vl = [lm_head(last_h[b][shift_labels[b] != -100]).float() for b in range(len(sub_pairs))]
+                del body, last_h
+            else:
+                out = dcm.base_model(
+                    input_ids=in_ids.to(device), attention_mask=in_mask.to(device), use_cache=False
+                )
+                per_b_vl = [out.logits[b, :-1, :][shift_labels[b] != -100].float() for b in range(len(sub_pairs))]
+                del out
             gen_out = dcm.base_model.generate(
                 input_ids=gen_ids.to(device),
                 attention_mask=gen_mask.to(device),
@@ -652,7 +663,7 @@ def _eval_qas_batch(
         preds = gen_out[:, gen_ids.shape[1] :]
         for b, (orig_i, qa) in enumerate(sub_pairs):
             vm = shift_labels[b] != -100
-            vl = shift_logits[b][vm].float()
+            vl = per_b_vl[b]
             vt = shift_labels[b][vm]
             losses = F.cross_entropy(vl, vt, reduction="none")
             pred_txt = tokenizer.decode(preds[b], skip_special_tokens=True)
@@ -672,11 +683,12 @@ def _eval_qas_batch(
                 "task_type": qa.task_type,
             }
 
-    for start in range(0, len(null_items), eval_batch_size):
-        _run_chunk(null_items[start : start + eval_batch_size], None)
+    eff_bsz = min(eval_batch_size, 4) if dcm.writer.hidden_size >= 2048 else eval_batch_size
+    for start in range(0, len(null_items), eff_bsz):
+        _run_chunk(null_items[start : start + eff_bsz], None)
 
-    for start in range(0, len(mem_items), eval_batch_size):
-        sub = mem_items[start : start + eval_batch_size]
+    for start in range(0, len(mem_items), eff_bsz):
+        sub = mem_items[start : start + eff_bsz]
         mem_batch = _cat_memories_eval([m for _, _, m in sub], device)
         _run_chunk([(i, qa) for i, qa, _ in sub], mem_batch)
 
@@ -722,9 +734,10 @@ def _write_episodes_batch(
     """Write uniform-length chunk lists in parallel batches of episodes."""
     if not chunks_list:
         return []
+    eff_bsz = min(batch_size, 2) if dcm.writer.hidden_size >= 2048 else batch_size
     out: list[DynamicMemoryState] = []
-    for start in range(0, len(chunks_list), batch_size):
-        sub = chunks_list[start : start + batch_size]
+    for start in range(0, len(chunks_list), eff_bsz):
+        sub = chunks_list[start : start + eff_bsz]
         n_c = len(sub[0])
         mem: Optional[DynamicMemoryState] = None
         for ci in range(n_c):
@@ -1121,6 +1134,10 @@ def main() -> None:
 
     def log_eval(step_idx: int) -> None:
         nonlocal cached_baselines, best_score
+        if step_idx > 0:
+            dcm.save_checkpoint(out_dir / "last.pt", extra={"step": step_idx})
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
         t_ev = time.time()
         do_abl = (step_idx == 0) or (step_idx % 600 == 0) or (step_idx == cfg.train.max_steps)
         rep, cached_baselines = evaluate_stage2(

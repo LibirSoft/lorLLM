@@ -1026,7 +1026,8 @@ def evaluate_val_strict_bf16(
     dcm.eval()
     dcm.writer.selection_noise_active = False
     gate_stats: dict[str, int] = {}
-    mems = encode_dcm_episodes_batched(dcm, tokenizer, val_episodes, device, batch_size=16, gate_stats=gate_stats)
+    eval_bsz = 4 if dcm.writer.hidden_size >= 2048 else 16
+    mems = encode_dcm_episodes_batched(dcm, tokenizer, val_episodes, device, batch_size=eval_bsz, gate_stats=gate_stats)
 
     per_ep_dcm: list[dict[str, Any]] = []
     per_ep_wrong: list[dict[str, Any]] = []
@@ -1317,6 +1318,9 @@ def main() -> None:
             )
 
         if step % cfg.train.eval_every == 0 or step == max_steps:
+            dcm.save_checkpoint(out_dir / "last.pt", extra={"step": step})
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
             val_res = evaluate_val_strict_bf16(dcm, tokenizer, val_eps, device)
             # P1-3: Select best.pt STRICTLY on in-dist N=8 + N=16 (keep N=32/64 truly held out!)
             ds_vals = [val_res["dcm"][hk]["ds_combined"] for hk in ("N8", "N16") if hk in val_res["dcm"]]
