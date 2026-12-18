@@ -37,8 +37,13 @@ def resolve_torch_dtype(dtype_name: str, device: torch.device) -> torch.dtype:
     if (
         device.type == "cuda"
         and dtype == torch.bfloat16
-        and hasattr(torch.cuda, "is_bf16_supported")
-        and not torch.cuda.is_bf16_supported()
+        and (
+            torch.cuda.get_device_capability(device)[0] < 8
+            or (
+                hasattr(torch.cuda, "is_bf16_supported")
+                and not torch.cuda.is_bf16_supported(including_emulation=False)
+            )
+        )
     ):
         return torch.float16
     return dtype
@@ -239,8 +244,12 @@ class DCMModel(nn.Module):
         prev_memory: Optional[DynamicMemoryState] = None,
         capacity_limit: Optional[int] = None,
         is_pure_distractor: Optional[torch.Tensor] = None,
+        goal_input_ids: Optional[torch.Tensor] = None,
+        goal_attention_mask: Optional[torch.Tensor] = None,
+        chunk_idx: int = 0,
+        write_mode_override: Optional[torch.Tensor] = None,
     ) -> DynamicMemoryState:
-        """Encode a context chunk and return updated DynamicMemoryState."""
+        """Encode a context chunk (optionally prefixed by a goal) and return updated DynamicMemoryState."""
         apply_norm = bool(
             self.cfg.writer.use_input_layernorm
             and self.cfg.writer.writer_type in {"direct_kv", "compact_hyper"}
@@ -253,14 +262,38 @@ class DCMModel(nn.Module):
             self.cfg.writer.writer_type == "direct_kv"
             and self.cfg.writer.use_target_outputs
         )
+
+        goal_len = 0
+        enc_ids = chunk_input_ids
+        enc_mask = chunk_attention_mask
+        if goal_input_ids is not None and goal_attention_mask is not None and goal_input_ids.shape[1] > 0:
+            goal_len = int(goal_input_ids.shape[1])
+            enc_ids = torch.cat([goal_input_ids.to(chunk_input_ids.device), chunk_input_ids], dim=1)
+            enc_mask = torch.cat([goal_attention_mask.to(chunk_attention_mask.device), chunk_attention_mask], dim=1)
+
+        def _extract_goal_and_slice(
+            hs_tuple: tuple[torch.Tensor, ...],
+        ) -> tuple[tuple[torch.Tensor, ...], Optional[torch.Tensor]]:
+            if goal_len <= 0 or goal_attention_mask is None:
+                return hs_tuple, None
+            g_last = hs_tuple[-1][:, :goal_len, :].float()
+            g_m = goal_attention_mask.to(device=g_last.device, dtype=torch.float32)
+            g_pool = (g_last * g_m.unsqueeze(-1)).sum(dim=1) / g_m.sum(dim=1, keepdim=True).clamp_min(1.0)
+            sliced = tuple(h[:, goal_len:, :] for h in hs_tuple)
+            return sliced, g_pool
+
         if need_target_inputs or need_target_outputs:
             hidden_states, target_inputs, target_outputs = self._encode_chunk_with_hooks(
-                chunk_input_ids,
-                chunk_attention_mask,
+                enc_ids,
+                enc_mask,
                 apply_input_layernorm=apply_norm,
                 capture_mlp_inputs=need_target_inputs,
                 capture_outputs=need_target_outputs,
             )
+            hidden_states, goal_hidden = _extract_goal_and_slice(hidden_states)
+            if goal_len > 0:
+                target_inputs = {k: v[:, goal_len:, :] for k, v in target_inputs.items()}
+                target_outputs = {k: v[:, goal_len:, :] for k, v in target_outputs.items()}
             writer_kwargs: dict[str, Any] = {
                 "prev_memory": prev_memory,
                 "capacity_limit": capacity_limit,
@@ -269,23 +302,33 @@ class DCMModel(nn.Module):
             }
             if self.cfg.writer.writer_type == "direct_kv":
                 writer_kwargs["target_outputs"] = target_outputs if need_target_outputs else None
+                writer_kwargs["goal_hidden"] = goal_hidden
+                writer_kwargs["chunk_idx"] = chunk_idx
+                writer_kwargs["write_mode_override"] = write_mode_override
             return self.writer(
                 hidden_states,
                 chunk_attention_mask,
                 **writer_kwargs,
             )
         hidden_states = self.encode_chunk_hidden_states(
-            chunk_input_ids,
-            chunk_attention_mask,
+            enc_ids,
+            enc_mask,
             apply_input_layernorm=apply_norm,
         )
+        hidden_states, goal_hidden = _extract_goal_and_slice(hidden_states)
         if self.cfg.writer.writer_type in {"direct_kv", "compact_hyper"}:
+            extra_kw: dict[str, Any] = {}
+            if self.cfg.writer.writer_type == "direct_kv":
+                extra_kw["goal_hidden"] = goal_hidden
+                extra_kw["chunk_idx"] = chunk_idx
+                extra_kw["write_mode_override"] = write_mode_override
             return self.writer(
                 hidden_states,
                 chunk_attention_mask,
                 prev_memory=prev_memory,
                 capacity_limit=capacity_limit,
                 is_pure_distractor=is_pure_distractor,
+                **extra_kw,
             )
         if capacity_limit is not None:
             return self.writer(
@@ -295,6 +338,22 @@ class DCMModel(nn.Module):
                 capacity_limit=capacity_limit,
             )
         return self.writer(hidden_states, chunk_attention_mask, prev_memory=prev_memory)
+
+    def forward_with_memory(
+        self,
+        input_ids: torch.Tensor,
+        attention_mask: torch.Tensor,
+        memory: DynamicMemoryState,
+        **kwargs: Any,
+    ) -> Any:
+        """Run base_model forward pass with DynamicMemoryState active."""
+        with self.manager.with_memory(memory):
+            return self.base_model(
+                input_ids=input_ids,
+                attention_mask=attention_mask,
+                use_cache=False,
+                **kwargs,
+            )
 
     @torch.no_grad()
     def forward_teacher_topk(

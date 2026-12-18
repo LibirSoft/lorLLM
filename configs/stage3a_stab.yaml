@@ -1,0 +1,116 @@
+model:
+  model_name: "Qwen/Qwen3-0.6B"
+  dtype: "bfloat16"
+  enable_thinking: false
+
+lora:
+  target_modules:
+    - "self_attn.v_proj"
+    - "mlp.up_proj"
+  layer_indices: null
+  static_rank: 0
+  static_alpha: 0.0
+  dynamic_rank: 32
+  dynamic_alpha: 32.0
+  dynamic_rank_by_module:
+    self_attn.v_proj: 32
+    mlp.up_proj: 8
+  dynamic_mode: "dynamic_ab"
+
+writer:
+  writer_type: "direct_kv"
+  recurrence_mode: "kv_bank"
+  writer_dim: 512
+  num_heads: 8
+  num_layers: 2
+  dropout: 0.0
+  a_init_scale: 0.02
+  b_init_scale: 0.002
+  pos_prior_init_scale: 8.0
+  val_skip_init: 0.02
+  val_span_conv_kernel: 5
+  bidir_chunk_layers: 2
+  whitened_keys: true
+  key_ridge_init: 0.1
+  key_ridge_floor: 0.02
+  use_input_layernorm: true
+  key_scale_init: 2.0
+  per_layer_film: true
+  learnable_router_temp: true
+  router_temp_init: 1.5
+  decoupled_key_router: true
+  use_target_outputs: true
+  val_base_skip_init: 0.25
+  max_memory_norm: 80.0
+  attn_diversity_weight: 0.0
+  folded_key_metric_rank: 0
+  eviction_age_penalty: 0.0
+  use_intra_dedup: false
+  chunk_write_topk: null
+  erase_key_dim: 64
+  erase_theta_init: 0.80
+  erase_tau_init: 16.0
+  erase_deadzone_margin: 0.06
+  update_v_theta_init: 0.85
+  update_v_tau_init: 8.0
+  importance_hidden_dim: 128
+  # Stage 3A stability fixes (fixed T=0.15, bounded tau<=20, logit BCE, no write gate)
+  selection_temp_start: 0.15
+  selection_temp_end: 0.15
+  diversity_beta_v: 0.10
+  diversity_beta_up: 0.05
+  selection_noise_std: 0.01
+  selection_noise_steps: 200
+  kv_use_ema_centering: true
+  kv_ema_decay: 0.995
+  kv_center_gamma_max: 0.75
+  kv_center_gamma_ramp_steps: 0
+  kv_metric_rank: 32
+  kv_conflict_ema_centering: true
+  kv_atomic_replace: true
+  kv_atomic_k_rep_v: 4
+  kv_atomic_k_rep_up: 2
+  kv_atomic_temp_start: 0.15
+  kv_atomic_temp_end: 0.15
+  kv_atomic_match_threshold: 0.50
+  stage3a_write_gate: false
+  kv_tau_max: 20.0
+  kv_replace_logit_bce: true
+
+data:
+  max_chunk_words: 160
+  max_chunk_tokens: 256
+  max_query_tokens: 224
+  max_teacher_tokens: 2560
+  seed: 42
+
+train:
+  output_dir: "runs/stage3a_stab"
+  init_from: "runs/phase4_s2b_b5_main/l4_stage1/best.pt"
+  stage2b_mode: true
+  batch_size: 1
+  grad_accum_steps: 6
+  lr: 0.0001
+  lr_pretrained_writer: 0.00003
+  lr_importance_head: 0.00015
+  lr_conflict_head: 0.00010
+  lr_new_s2b_heads: 0.00015
+  weight_decay: 0.01
+  warmup_steps: 50
+  max_steps: 500
+  eval_every: 100
+  log_every: 25
+  grad_clip: 2.0
+  grad_clip_pretrained: 5.0
+  grad_clip_importance: 2.0
+  grad_clip_conflict: 1.0
+  grad_clip_new_s2b: 2.0
+  lambda_stale_margin: 0.30
+  lambda_replace: 0.20
+  lambda_orth_v: 0.05
+  lambda_orth_up: 0.05
+  lambda_write_gate: 0.0
+  bptt_k: 6
+  strict_bf16_eval: true
+  bf16_roundtrip_train_after_step: 250
+  seed: 42

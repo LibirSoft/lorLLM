@@ -986,6 +986,7 @@ def main() -> None:
     parser.add_argument("--grad-accum-steps", type=int, default=None)
     parser.add_argument("--freeze-steps", type=int, default=None)
     parser.add_argument("--skip-step0-eval", action="store_true")
+    parser.add_argument("--curriculum-step-offset", type=int, default=0)
     args = parser.parse_args()
 
     cfg = load_config(args.config)
@@ -1216,7 +1217,7 @@ def main() -> None:
         n_chunks_used = 1
 
         for _ in range(cfg.train.grad_accum_steps):
-            n_chunks_used = sampler.sample_curriculum_num_chunks(step)
+            n_chunks_used = sampler.sample_curriculum_num_chunks(step + int(args.curriculum_step_offset))
             if freeze_steps > 0 and step <= freeze_steps:
                 n_chunks_used = max(2, n_chunks_used)
             s2_batch = [sampler.sample_episode(n_chunks_used) for _ in range(cfg.train.batch_size)]

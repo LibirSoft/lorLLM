@@ -42,6 +42,7 @@ class PerceiverMemoryWriter(nn.Module):
         self.writer_dim = writer_cfg.writer_dim
         self.max_memory_norm = writer_cfg.max_memory_norm
         self.use_last_layer_hs = writer_cfg.use_last_layer_hs
+        self.stage3a_write_gate = bool(writer_cfg.stage3a_write_gate)
 
         unique_suffixes = sorted({spec.suffix for spec in self.target_specs})
         self.suffix_to_id = {sfx: idx for idx, sfx in enumerate(unique_suffixes)}
@@ -139,6 +140,27 @@ class PerceiverMemoryWriter(nn.Module):
                 nn.init.zeros_(a_gate.weight)
                 nn.init.constant_(a_gate.bias, writer_cfg.gate_init_bias)
                 self.a_gates[head_key] = a_gate
+
+        if self.stage3a_write_gate:
+            self.write_gate_step_norm = nn.LayerNorm(hidden_size)
+            self.write_gate_goal_norm = nn.LayerNorm(hidden_size)
+            self.write_gate_step_proj = nn.Linear(hidden_size, 128)
+            self.write_gate_goal_proj = nn.Linear(hidden_size, 128)
+            wg_out = nn.Linear(128, 3)
+            nn.init.normal_(wg_out.weight, std=0.01)
+            # Bias gently toward FREE (index 1) at warm-start so behavior matches B5 before gate supervision
+            wg_out.bias.data.copy_(torch.tensor([0.0, 1.5, 0.0], dtype=torch.float32))
+            self.write_gate_mlp = nn.Sequential(
+                nn.Linear(128 * 3, 128),
+                nn.GELU(),
+                wg_out,
+            )
+        else:
+            self.write_gate_step_norm = None
+            self.write_gate_goal_norm = None
+            self.write_gate_step_proj = None
+            self.write_gate_goal_proj = None
+            self.write_gate_mlp = None
 
         layer_ids = [
             spec.layer_idx + 1 if 0 <= spec.layer_idx < num_model_layers else 0
@@ -390,6 +412,12 @@ class DirectKVMemoryWriter(nn.Module):
         self.kv_atomic_k_rep_up = int(writer_cfg.kv_atomic_k_rep_up)
         self.kv_atomic_temp = float(writer_cfg.kv_atomic_temp_start)
         self.kv_atomic_match_threshold = float(writer_cfg.kv_atomic_match_threshold)
+        # Stage 3A options
+        self.stage3a_write_gate = bool(writer_cfg.stage3a_write_gate)
+        self.stage3a_pin_quota_v = int(writer_cfg.stage3a_pin_quota_v)
+        self.stage3a_pin_quota_up = int(writer_cfg.stage3a_pin_quota_up)
+        self.kv_tau_max = float(writer_cfg.kv_tau_max)
+        self.kv_replace_logit_bce = bool(writer_cfg.kv_replace_logit_bce)
         self.register_buffer(
             "kv_center_ramp_factor",
             torch.tensor(1.0 if self.kv_center_gamma_ramp_steps <= 0 else 0.0, dtype=torch.float32),
@@ -802,6 +830,27 @@ class DirectKVMemoryWriter(nn.Module):
                             persistent=True,
                         )
 
+        if self.stage3a_write_gate:
+            self.write_gate_step_norm = nn.LayerNorm(hidden_size)
+            self.write_gate_goal_norm = nn.LayerNorm(hidden_size)
+            self.write_gate_step_proj = nn.Linear(hidden_size, 128)
+            self.write_gate_goal_proj = nn.Linear(hidden_size, 128)
+            wg_out = nn.Linear(128, 3)
+            nn.init.normal_(wg_out.weight, std=0.01)
+            # Bias gently toward FREE (index 1) at warm-start so behavior matches B5 before gate supervision
+            wg_out.bias.data.copy_(torch.tensor([0.0, 1.5, 0.0], dtype=torch.float32))
+            self.write_gate_mlp = nn.Sequential(
+                nn.Linear(128 * 3, 128),
+                nn.GELU(),
+                wg_out,
+            )
+        else:
+            self.write_gate_step_norm = None
+            self.write_gate_goal_norm = None
+            self.write_gate_step_proj = None
+            self.write_gate_goal_proj = None
+            self.write_gate_mlp = None
+
         layer_ids = [
             spec.layer_idx + 1 if 0 <= spec.layer_idx < num_model_layers else 0
             for spec in self.target_specs
@@ -875,16 +924,17 @@ class DirectKVMemoryWriter(nn.Module):
         return proj_in + proj_last
 
     def new_stage2_parameter_names(self) -> set[str]:
-        """Return parameter names belonging to Stage 2 selection & conflict/erase heads."""
-        prefixes = ("importance_", "conflict_", "erase_", "update_v_", "kv_metric_", "kv_center_")
+        """Return parameter names belonging to Stage 2/3A selection, gate & conflict/erase heads."""
+        prefixes = ("importance_", "write_gate_", "conflict_", "erase_", "update_v_", "kv_metric_", "kv_center_")
         return {n for n, _ in self.named_parameters() if n.startswith(prefixes)}
 
     def stage2b_parameter_groups(self) -> dict[str, list[nn.Parameter]]:
-        """Partition writer parameters into Astra's 4 Stage 2B LR groups."""
+        """Partition writer parameters into LR / clipping groups."""
         groups: dict[str, list[nn.Parameter]] = {
             "new_s2b": [],
             "conflict": [],
             "importance": [],
+            "write_gate": [],
             "pretrained": [],
         }
         for name, param in self.named_parameters():
@@ -894,6 +944,8 @@ class DirectKVMemoryWriter(nn.Module):
                 groups["new_s2b"].append(param)
             elif name.startswith(("conflict_", "erase_", "update_v_")):
                 groups["conflict"].append(param)
+            elif name.startswith("write_gate_"):
+                groups["write_gate"].append(param)
             elif name.startswith("importance_"):
                 groups["importance"].append(param)
             else:
@@ -908,6 +960,7 @@ class DirectKVMemoryWriter(nn.Module):
         head_key: str,
         K_raw: torch.Tensor,
         update_ema: bool = False,
+        ema_active_mask: Optional[torch.Tensor] = None,
     ) -> tuple[torch.Tensor, Optional[torch.Tensor], Optional[torch.Tensor]]:
         """Apply optional training-EMA centering + low-rank SPD folded metric P = I + Q diag(g) Q^T."""
         z = K_raw
@@ -915,12 +968,18 @@ class DirectKVMemoryWriter(nn.Module):
             mu = getattr(self, f"key_ema_mean_{head_key}")
             ready = getattr(self, f"key_ema_ready_{head_key}")
             if update_ema and self.training:
-                batch_mean = K_raw.detach().mean(dim=(0, 2), keepdim=True)
-                if not bool(ready.item()):
-                    mu.copy_(batch_mean)
-                    ready.fill_(True)
+                if ema_active_mask is None:
+                    batch_mean: Optional[torch.Tensor] = K_raw.detach().mean(dim=(0, 2), keepdim=True)
+                elif bool(ema_active_mask.any().item()):
+                    batch_mean = K_raw.detach()[ema_active_mask].mean(dim=(0, 2), keepdim=True)
                 else:
-                    mu.mul_(self.kv_ema_decay).add_(batch_mean, alpha=1.0 - self.kv_ema_decay)
+                    batch_mean = None
+                if batch_mean is not None:
+                    if not bool(ready.item()):
+                        mu.copy_(batch_mean)
+                        ready.fill_(True)
+                    else:
+                        mu.mul_(self.kv_ema_decay).add_(batch_mean, alpha=1.0 - self.kv_ema_decay)
             if self.kv_use_ema_centering:
                 gamma_eff = torch.sigmoid(self.kv_center_gamma_logits[head_key]) * self.kv_center_ramp_factor.detach()
                 mu_snap = mu.detach().clone()
@@ -1113,7 +1172,9 @@ class DirectKVMemoryWriter(nn.Module):
         self, head_key: str, K_in: torch.Tensor, V_in: torch.Tensor
     ) -> torch.Tensor:
         V_t = V_in.transpose(-1, -2)  # (B, G, M, out_feat)
-        v_lognorm = torch.log1p(V_t.norm(dim=-1, keepdim=True).clamp_min(1e-6))
+        # Smooth norm sqrt(||v||^2 + eps) avoids d||v||/dv = 0/0 singularity at v == 0
+        v_norm_smooth = torch.sqrt(V_t.square().sum(dim=-1, keepdim=True) + 1e-6)
+        v_lognorm = torch.log1p(v_norm_smooth)
         h = F.gelu(
             self.importance_k_projs[head_key](K_in)
             + self.importance_v_projs[head_key](
@@ -1124,7 +1185,11 @@ class DirectKVMemoryWriter(nn.Module):
         return torch.sigmoid(self.importance_out[head_key](h)).squeeze(-1)
 
     def _project_conflict_keys(
-        self, head_key: str, K_in: torch.Tensor, update_ema: bool = False
+        self,
+        head_key: str,
+        K_in: torch.Tensor,
+        update_ema: bool = False,
+        ema_active_mask: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
         if self.kv_conflict_ema_centering and hasattr(self, f"key_ema_mean_{head_key}"):
             mu_k = getattr(self, f"key_ema_mean_{head_key}").detach().clone()
@@ -1137,16 +1202,22 @@ class DirectKVMemoryWriter(nn.Module):
             mu_e = getattr(self, f"conflict_ema_mean_{head_key}")
             ready_e = getattr(self, f"conflict_ema_ready_{head_key}")
             if update_ema and self.training:
-                batch_mean_e = u.detach().mean(dim=(0, 2), keepdim=True)
-                if not bool(ready_e.item()):
-                    mu_e.copy_(batch_mean_e)
-                    ready_e.fill_(True)
+                if ema_active_mask is None:
+                    batch_mean_e: Optional[torch.Tensor] = u.detach().mean(dim=(0, 2), keepdim=True)
+                elif bool(ema_active_mask.any().item()):
+                    batch_mean_e = u.detach()[ema_active_mask].mean(dim=(0, 2), keepdim=True)
                 else:
-                    mu_e.mul_(self.kv_ema_decay).add_(batch_mean_e, alpha=1.0 - self.kv_ema_decay)
+                    batch_mean_e = None
+                if batch_mean_e is not None:
+                    if not bool(ready_e.item()):
+                        mu_e.copy_(batch_mean_e)
+                        ready_e.fill_(True)
+                    else:
+                        mu_e.mul_(self.kv_ema_decay).add_(batch_mean_e, alpha=1.0 - self.kv_ema_decay)
             u = u - mu_e.detach().clone()
         return F.normalize(u, p=2, dim=-1, eps=1e-6)
 
-    def _greedy_st_select(
+    def _greedy_st_select_with_idx(
         self,
         K_pool: torch.Tensor,
         V_pool: torch.Tensor,
@@ -1154,7 +1225,7 @@ class DirectKVMemoryWriter(nn.Module):
         r_keep: int,
         beta: float,
         K_div: Optional[torch.Tensor] = None,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         bsz, n_grp, m_tot, _ = K_pool.shape
         device = K_pool.device
         T = max(0.02, float(self.selection_temp))
@@ -1169,6 +1240,7 @@ class DirectKVMemoryWriter(nn.Module):
         avail = torch.ones((bsz, n_grp, m_tot), device=device, dtype=torch.bool)
         max_sim2 = torch.zeros((bsz, n_grp, m_tot), device=device, dtype=torch.float32)
         z_rows: list[torch.Tensor] = []
+        idx_rows: list[torch.Tensor] = []
         for step_idx in range(r_keep):
             cur_scores = scores_base if (step_idx == 0 or beta <= 0.0) else scores_base - beta * max_sim2
             masked_scores = cur_scores.masked_fill(~avail, -1e4)
@@ -1177,6 +1249,7 @@ class DirectKVMemoryWriter(nn.Module):
             z_hard = F.one_hot(idx, num_classes=m_tot).to(dtype=z_soft.dtype)
             z_st = z_hard + (z_soft - z_soft.detach())
             z_rows.append(z_st)
+            idx_rows.append(idx)
             if step_idx + 1 < r_keep:
                 avail = avail & (z_hard < 0.5)
                 sel_sim2 = torch.gather(
@@ -1184,11 +1257,26 @@ class DirectKVMemoryWriter(nn.Module):
                 ).squeeze(2)
                 max_sim2 = torch.maximum(max_sim2, sel_sim2)
         Z = torch.stack(z_rows, dim=2)
+        sel_idx = torch.stack(idx_rows, dim=2)  # (B, G, r_keep)
         K_next = torch.matmul(Z, K_pool)
         V_next = torch.matmul(V_pool, Z.transpose(-1, -2))
+        return K_next, V_next, sel_idx
+
+    def _greedy_st_select(
+        self,
+        K_pool: torch.Tensor,
+        V_pool: torch.Tensor,
+        p_pool: torch.Tensor,
+        r_keep: int,
+        beta: float,
+        K_div: Optional[torch.Tensor] = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        K_next, V_next, _ = self._greedy_st_select_with_idx(
+            K_pool, V_pool, p_pool, r_keep=r_keep, beta=beta, K_div=K_div
+        )
         return K_next, V_next
 
-    def _atomic_replace_kv(
+    def _atomic_replace_kv_full(
         self,
         head_key: str,
         K_old: torch.Tensor,
@@ -1198,7 +1286,7 @@ class DirectKVMemoryWriter(nn.Module):
         v_cand: torch.Tensor,
         p_new: torch.Tensor,
         e_cand: torch.Tensor,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, float]:
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, float]:
         """1-to-1 differentiable atomic in-place replacement with unmatched dummy & 1-step protection."""
         bsz, n_grp, r_old, _ = K_old.shape
         q_new = k_cand.shape[2]
@@ -1208,14 +1296,23 @@ class DirectKVMemoryWriter(nn.Module):
         sim_e = torch.matmul(e_old, e_cand.transpose(-1, -2))  # (B, G, R_old, Q_new)
         theta = torch.sigmoid(self.erase_theta_logits[head_key])
         tau = F.softplus(self.erase_tau_logits[head_key]) + 1.0
+        if self.kv_tau_max > 0.0:
+            tau = tau.clamp(max=self.kv_tau_max)
         M_ij = self._deadzone_erase_gate(sim_e, theta, tau)
 
-        v_old_u = F.normalize(V_old.transpose(-1, -2), p=2, dim=-1, eps=1e-6)
-        v_new_u = F.normalize(v_cand.transpose(-1, -2), p=2, dim=-1, eps=1e-6)
+        v_old_t = V_old.transpose(-1, -2)
+        v_new_t = v_cand.transpose(-1, -2)
+        v_old_u = v_old_t / torch.sqrt(v_old_t.square().sum(dim=-1, keepdim=True) + 1e-6)
+        v_new_u = v_new_t / torch.sqrt(v_new_t.square().sum(dim=-1, keepdim=True) + 1e-6)
         sim_v = torch.matmul(v_old_u, v_new_u.transpose(-1, -2))
         u_theta = torch.sigmoid(self.update_v_theta_logits[head_key])
         u_tau = F.softplus(self.update_v_tau_logits[head_key]) + 1.0
-        D_ij = torch.sigmoid(u_tau * (u_theta - sim_v))
+        if self.kv_tau_max > 0.0:
+            u_tau = u_tau.clamp(max=self.kv_tau_max)
+        logit_m = tau * (sim_e - theta)
+        logit_u = u_tau * (u_theta - sim_v)
+        replace_logit_mat = torch.minimum(logit_m, logit_u)
+        D_ij = torch.sigmoid(logit_u)
 
         C_ij = torch.sigmoid(8.0 * (p_new.unsqueeze(-2) - p_old.unsqueeze(-1) + 0.15))
         R_ij = M_ij * D_ij * C_ij  # (B, G, R_old, Q_new)
@@ -1267,6 +1364,24 @@ class DirectKVMemoryWriter(nn.Module):
         p_old_adj = torch.where(d_hard, torch.full_like(p_old, 2.0), p_old)
         p_new_adj = torch.where(u_hard, torch.full_like(p_new, -1.0), p_new)
         replace_rate = float(d_hard.float().mean().item())
+        return K_old_star, V_old_star, p_old_adj, p_new_adj, R_ij, replace_logit_mat, sim_e, Z_hard, replace_rate
+
+    def _atomic_replace_kv(
+        self,
+        head_key: str,
+        K_old: torch.Tensor,
+        V_old: torch.Tensor,
+        p_old: torch.Tensor,
+        k_cand: torch.Tensor,
+        v_cand: torch.Tensor,
+        p_new: torch.Tensor,
+        e_cand: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, float]:
+        K_old_star, V_old_star, p_old_adj, p_new_adj, R_ij, _rl, sim_e, _zh, replace_rate = (
+            self._atomic_replace_kv_full(
+                head_key, K_old, V_old, p_old, k_cand, v_cand, p_new, e_cand
+            )
+        )
         return K_old_star, V_old_star, p_old_adj, p_new_adj, R_ij, sim_e, replace_rate
 
     def _deadzone_erase_gate(
@@ -1278,6 +1393,124 @@ class DirectKVMemoryWriter(nn.Module):
             return F.relu(raw_m - m_floor) / (1.0 - m_floor).clamp_min(1e-4)
         return raw_m
 
+    def _update_kv_partition(
+        self,
+        head_key: str,
+        K_old: torch.Tensor,
+        V_old: torch.Tensor,
+        cid_old: torch.Tensor,
+        oid_old: torch.Tensor,
+        k_cand: torch.Tensor,
+        v_cand: torch.Tensor,
+        e_cand: torch.Tensor,
+        cid_cand: torch.Tensor,
+        oid_cand: torch.Tensor,
+        r_keep: int,
+        beta: float,
+    ) -> tuple[
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        float,
+    ]:
+        """Run atomic/legacy conflict-replace + greedy ST selection on a bank partition."""
+        p_old = self._score_importance(head_key, K_old, V_old)
+        p_new = self._score_importance(head_key, k_cand, v_cand)
+
+        if self.kv_atomic_replace:
+            (
+                K_old_eff,
+                V_old_eff,
+                p_old_adj,
+                p_new_adj,
+                replace_r_mat,
+                replace_logit_mat,
+                replace_sim_e,
+                Z_hard,
+                replace_rate_val,
+            ) = self._atomic_replace_kv_full(
+                head_key, K_old, V_old, p_old, k_cand, v_cand, p_new, e_cand
+            )
+            d_hard = Z_hard.sum(dim=-1) > 0.5
+            cj = Z_hard.argmax(dim=-1)
+            cid_old_eff = torch.where(d_hard, torch.gather(cid_cand, 2, cj), cid_old)
+            oid_old_eff = torch.where(d_hard, torch.gather(oid_cand, 2, cj), oid_old)
+            K_pool = torch.cat([K_old_eff, k_cand], dim=2)
+            V_pool = torch.cat([V_old_eff, v_cand], dim=3)
+            p_pool = torch.cat([p_old_adj, p_new_adj], dim=2)
+            cid_pool = torch.cat([cid_old_eff, cid_cand], dim=2)
+            oid_pool = torch.cat([oid_old_eff, oid_cand], dim=2)
+        else:
+            e_old = self._project_conflict_keys(head_key, K_old, update_ema=False)
+            sim_e = torch.matmul(e_old, e_cand.transpose(-1, -2))
+            theta = torch.sigmoid(self.erase_theta_logits[head_key])
+            tau = F.softplus(self.erase_tau_logits[head_key]) + 1.0
+            if self.kv_tau_max > 0.0:
+                tau = tau.clamp(max=self.kv_tau_max)
+            g_match = self._deadzone_erase_gate(sim_e, theta, tau)
+
+            v_old_u = F.normalize(V_old.transpose(-1, -2), p=2, dim=-1, eps=1e-6)
+            v_new_u = F.normalize(v_cand.transpose(-1, -2), p=2, dim=-1, eps=1e-6)
+            sim_v = torch.matmul(v_old_u, v_new_u.transpose(-1, -2))
+            u_theta = torch.sigmoid(self.update_v_theta_logits[head_key])
+            u_tau = F.softplus(self.update_v_tau_logits[head_key]) + 1.0
+            if self.kv_tau_max > 0.0:
+                u_tau = u_tau.clamp(max=self.kv_tau_max)
+            logit_m = tau * (sim_e - theta)
+            logit_u = u_tau * (u_theta - sim_v)
+            replace_logit_mat = torch.minimum(logit_m, logit_u)
+            g_update = torch.sigmoid(logit_u)
+
+            e_mat = g_match * g_update
+            c_old_max, best_j = e_mat.max(dim=-1)
+            p_match_new = torch.gather(p_new, -1, best_j)
+            accept_gate = torch.sigmoid(8.0 * (p_match_new - p_old + 0.15))
+            eff_erase = c_old_max * accept_gate
+            p_old_adj = p_old * (1.0 - eff_erase)
+
+            c_new_max, best_i = e_mat.max(dim=-2)
+            p_old_matched = torch.gather(p_old, -1, best_i)
+            replace_boost = torch.sigmoid(12.0 * (c_new_max - 0.5)) * F.relu(
+                p_old_matched + 0.05 - p_new
+            )
+            p_new_adj = (p_new + replace_boost).clamp(max=1.0)
+            replace_r_mat = e_mat * torch.sigmoid(
+                8.0 * (p_new.unsqueeze(-2) - p_old.unsqueeze(-1) + 0.15)
+            )
+            replace_sim_e = sim_e
+            replace_rate_val = float(eff_erase.detach().mean().item())
+
+            K_pool = torch.cat([K_old, k_cand], dim=2)
+            V_pool = torch.cat([V_old, v_cand], dim=3)
+            p_pool = torch.cat([p_old_adj, p_new_adj], dim=2)
+            cid_pool = torch.cat([cid_old, cid_cand], dim=2)
+            oid_pool = torch.cat([oid_old, oid_cand], dim=2)
+
+        K_pool_div = (
+            self._transform_kv_keys(head_key, K_pool, update_ema=False)[0]
+            if (self.kv_use_ema_centering or self.kv_metric_rank > 0)
+            else None
+        )
+        K_next, V_next, sel_idx = self._greedy_st_select_with_idx(
+            K_pool, V_pool, p_pool, r_keep=r_keep, beta=beta, K_div=K_pool_div
+        )
+        cid_next = torch.gather(cid_pool, 2, sel_idx)
+        oid_next = torch.gather(oid_pool, 2, sel_idx)
+        return (
+            K_next,
+            V_next,
+            cid_next,
+            oid_next,
+            replace_r_mat,
+            replace_logit_mat,
+            replace_sim_e,
+            replace_rate_val,
+        )
+
     def forward(
         self,
         hidden_states_by_layer: Sequence[torch.Tensor],
@@ -1287,6 +1520,9 @@ class DirectKVMemoryWriter(nn.Module):
         target_inputs: Optional[dict[str, torch.Tensor]] = None,
         is_pure_distractor: Optional[torch.Tensor] = None,
         target_outputs: Optional[dict[str, torch.Tensor]] = None,
+        goal_hidden: Optional[torch.Tensor] = None,
+        chunk_idx: int = 0,
+        write_mode_override: Optional[torch.Tensor] = None,
     ) -> DynamicMemoryState:
         device = self.base_queries.device
         h_in = self._gather_layer_inputs(
@@ -1329,6 +1565,33 @@ class DirectKVMemoryWriter(nn.Module):
             (h_last_ctx * valid_f.unsqueeze(-1)).sum(dim=1, keepdim=True)
             / valid_denom.unsqueeze(-1)
         )
+
+        # Stage 3A: goal-conditioned SKIP (0) / FREE (1) / PIN (2) write gate
+        write_gate_logits: Optional[torch.Tensor] = None
+        write_mode: Optional[torch.Tensor] = None
+        ema_active_mask: Optional[torch.Tensor] = None
+        if self.stage3a_write_gate:
+            assert (
+                self.write_gate_step_norm is not None
+                and self.write_gate_goal_norm is not None
+                and self.write_gate_step_proj is not None
+                and self.write_gate_goal_proj is not None
+                and self.write_gate_mlp is not None
+            )
+            h_step_g = self.write_gate_step_proj(self.write_gate_step_norm(h_last_mean.squeeze(1)))
+            if goal_hidden is not None:
+                h_goal_g = self.write_gate_goal_proj(
+                    self.write_gate_goal_norm(goal_hidden.to(device=device, dtype=torch.float32))
+                )
+            else:
+                h_goal_g = torch.zeros_like(h_step_g)
+            gate_feat = torch.cat([h_step_g, h_goal_g, h_step_g * h_goal_g], dim=-1)
+            write_gate_logits = self.write_gate_mlp(gate_feat)  # (B, 3): [SKIP, FREE, PIN]
+            if write_mode_override is not None:
+                write_mode = write_mode_override.to(device=device, dtype=torch.long)
+            else:
+                write_mode = write_gate_logits.argmax(dim=-1)
+            ema_active_mask = write_mode != 0
 
         router_k = self.router_k_norm(
             self._split_router_key_proj(
@@ -1911,9 +2174,27 @@ class DirectKVMemoryWriter(nn.Module):
                 ).index_select(1, idx_tensor)
                 if slot_idx is not None:
                     alpha_key_grp = alpha_key_grp.index_select(2, slot_idx)
-                # Update key EMA once per chunk on fresh candidates, then project conflict keys
-                k_cand_tilde, _, _ = self._transform_kv_keys(head_key, k_cand, update_ema=True)
-                e_cand = self._project_conflict_keys(head_key, k_cand, update_ema=True)
+                # Update key EMA once per chunk on fresh candidates (skipping SKIP items), then project conflict keys
+                k_cand_tilde, _, _ = self._transform_kv_keys(
+                    head_key, k_cand, update_ema=True, ema_active_mask=ema_active_mask
+                )
+                e_cand = self._project_conflict_keys(
+                    head_key, k_cand, update_ema=True, ema_active_mask=ema_active_mask
+                )
+
+                n_grp_local = len(indices)
+                cid_cand = torch.full(
+                    (batch_size, n_grp_local, r_grp),
+                    int(chunk_idx),
+                    device=device,
+                    dtype=torch.long,
+                )
+                oid_cand = (
+                    torch.arange(r_grp, device=device, dtype=torch.long)
+                    .view(1, 1, r_grp)
+                    .expand(batch_size, n_grp_local, r_grp)
+                    .clone()
+                )
 
                 first_name = self.target_specs[indices[0]].name
                 has_prev = (
@@ -1923,11 +2204,63 @@ class DirectKVMemoryWriter(nn.Module):
                     and prev_memory.layers[first_name].V_raw is not None
                 )
                 replace_r_mat: Optional[torch.Tensor] = None
+                replace_logit_mat: Optional[torch.Tensor] = None
                 replace_sim_e: Optional[torch.Tensor] = None
                 replace_rate_val: Optional[float] = None
+                prev_cid_grp: Optional[torch.Tensor] = None
+                prev_oid_grp: Optional[torch.Tensor] = None
+                beta = self.diversity_beta_v if "v_proj" in head_key else self.diversity_beta_up
+
                 if not has_prev:
-                    K_next = k_cand
-                    V_next = v_cand
+                    if self.stage3a_write_gate:
+                        pin_q = min(
+                            self.stage3a_pin_quota_v if "v_proj" in head_key else self.stage3a_pin_quota_up,
+                            max(1, r_grp - 1),
+                        )
+                        p_cand = self._score_importance(head_key, k_cand, v_cand)
+                        K_div0 = (
+                            self._transform_kv_keys(head_key, k_cand, update_ema=False)[0]
+                            if (self.kv_use_ema_centering or self.kv_metric_rank > 0)
+                            else None
+                        )
+                        K_pin0, V_pin0, sel_pin0 = self._greedy_st_select_with_idx(
+                            k_cand, v_cand, p_cand, r_keep=pin_q, beta=beta, K_div=K_div0
+                        )
+                        # Place unpicked candidates' unit keys into initial WRK [pin_q : r_grp]
+                        # with exact ZERO values and cid=-1 (0.0 stale read contribution, 0 extra bytes!).
+                        # On the first FREE write, `wrk_is_empty` bypasses _update_kv_partition so zero
+                        # vectors NEVER enter LayerNorm / _score_importance / _atomic_replace_kv!
+                        picked_mask = torch.zeros(
+                            (batch_size, n_grp_local, r_grp), device=device, dtype=torch.bool
+                        )
+                        picked_mask.scatter_(2, sel_pin0, True)
+                        rem_scores = p_cand.masked_fill(picked_mask, -1e9)
+                        sel_wrk0 = torch.topk(rem_scores, k=r_grp - pin_q, dim=-1).indices
+                        K_wrk0 = torch.gather(
+                            k_cand, 2, sel_wrk0.unsqueeze(-1).expand(-1, -1, -1, in_feat)
+                        ).detach()
+                        V_wrk0 = torch.zeros(
+                            (batch_size, n_grp_local, out_feat, r_grp - pin_q),
+                            device=device,
+                            dtype=v_cand.dtype,
+                        )
+                        K_next = torch.cat([K_pin0, K_wrk0], dim=2)
+                        V_next = torch.cat([V_pin0, V_wrk0], dim=3)
+                        cid_pin0 = torch.gather(cid_cand, 2, sel_pin0)
+                        cid_wrk0 = torch.full(
+                            (batch_size, n_grp_local, r_grp - pin_q),
+                            -1,
+                            device=device,
+                            dtype=torch.long,
+                        )
+                        cid_next = torch.cat([cid_pin0, cid_wrk0], dim=2)
+                        sel_all0 = torch.cat([sel_pin0, sel_wrk0], dim=2)
+                        oid_next = torch.gather(oid_cand, 2, sel_all0)
+                    else:
+                        K_next = k_cand
+                        V_next = v_cand
+                        cid_next = cid_cand
+                        oid_next = oid_cand
                 else:
                     assert prev_memory is not None
                     K_old = torch.stack(
@@ -1948,70 +2281,227 @@ class DirectKVMemoryWriter(nn.Module):
                         ],
                         dim=1,
                     )
-                    p_old = self._score_importance(head_key, K_old, V_old)
-                    p_new = self._score_importance(head_key, k_cand, v_cand)
+                    if prev_memory.layers[first_name].slot_chunk_id is not None:
+                        cid_old = torch.stack(
+                            [
+                                prev_memory.layers[self.target_specs[i].name].slot_chunk_id.to(
+                                    device=device, dtype=torch.long
+                                )
+                                for i in indices
+                            ],
+                            dim=1,
+                        )
+                        oid_old = torch.stack(
+                            [
+                                prev_memory.layers[self.target_specs[i].name].slot_orig_idx.to(
+                                    device=device, dtype=torch.long
+                                )
+                                for i in indices
+                            ],
+                            dim=1,
+                        )
+                    else:
+                        cid_old = torch.full(
+                            (batch_size, n_grp_local, K_old.shape[2]),
+                            -1,
+                            device=device,
+                            dtype=torch.long,
+                        )
+                        oid_old = (
+                            torch.arange(K_old.shape[2], device=device, dtype=torch.long)
+                            .view(1, 1, K_old.shape[2])
+                            .expand(batch_size, n_grp_local, K_old.shape[2])
+                            .clone()
+                        )
+                    prev_cid_grp = cid_old
+                    prev_oid_grp = oid_old
 
-                    if self.kv_atomic_replace:
+                    if self.stage3a_write_gate:
+                        assert write_mode is not None
+                        pin_q = min(
+                            self.stage3a_pin_quota_v if "v_proj" in head_key else self.stage3a_pin_quota_up,
+                            max(1, r_grp - 1),
+                        )
+                        wrk_q = r_grp - pin_q
+                        K_old_pin, K_old_wrk = K_old[:, :, :pin_q], K_old[:, :, pin_q:]
+                        V_old_pin, V_old_wrk = V_old[:, :, :, :pin_q], V_old[:, :, :, pin_q:]
+                        cid_old_pin, cid_old_wrk = cid_old[:, :, :pin_q], cid_old[:, :, pin_q:]
+                        oid_old_pin, oid_old_wrk = oid_old[:, :, :pin_q], oid_old[:, :, pin_q:]
+
+                        # Default SKIP (mode 0): keep K_old, V_old bit-identical
+                        K_next = K_old
+                        V_next = V_old
+                        cid_next = cid_old
+                        oid_next = oid_old
+                        replace_r_mat = torch.zeros(
+                            (batch_size, n_grp_local, r_grp, r_grp), device=device, dtype=torch.float32
+                        )
+                        replace_logit_mat = torch.full(
+                            (batch_size, n_grp_local, r_grp, r_grp), -20.0, device=device, dtype=torch.float32
+                        )
+                        replace_sim_e = torch.zeros(
+                            (batch_size, n_grp_local, r_grp, r_grp), device=device, dtype=torch.float32
+                        )
+                        rep_rates: list[float] = []
+
+                        m_free = write_mode == 1
+                        if bool(m_free.any().item()):
+                            wrk_is_empty = V_old_wrk.detach().abs().amax(dim=(1, 2, 3)) < 1e-6
+                            m_free_init = m_free & wrk_is_empty
+                            m_free_upd = m_free & (~wrk_is_empty)
+
+                            if bool(m_free_init.any().item()):
+                                # First FREE write into empty WRK: select directly from k_cand/v_cand!
+                                p_new_f = self._score_importance(head_key, k_cand, v_cand)
+                                K_div_f = (
+                                    self._transform_kv_keys(head_key, k_cand, update_ema=False)[0]
+                                    if (self.kv_use_ema_centering or self.kv_metric_rank > 0)
+                                    else None
+                                )
+                                K_wrk_i, V_wrk_i, sel_wrk_i = self._greedy_st_select_with_idx(
+                                    k_cand, v_cand, p_new_f, r_keep=wrk_q, beta=beta, K_div=K_div_f
+                                )
+                                cid_wrk_i = torch.gather(cid_cand, 2, sel_wrk_i)
+                                oid_wrk_i = torch.gather(oid_cand, 2, sel_wrk_i)
+                                K_fi_full = torch.cat([K_old_pin, K_wrk_i], dim=2)
+                                V_fi_full = torch.cat([V_old_pin, V_wrk_i], dim=3)
+                                cid_fi_full = torch.cat([cid_old_pin, cid_wrk_i], dim=2)
+                                oid_fi_full = torch.cat([oid_old_pin, oid_wrk_i], dim=2)
+                                mfi4 = m_free_init.view(batch_size, 1, 1, 1)
+                                mfi3 = m_free_init.view(batch_size, 1, 1)
+                                K_next = torch.where(mfi4, K_fi_full, K_next)
+                                V_next = torch.where(mfi4, V_fi_full, V_next)
+                                cid_next = torch.where(mfi3, cid_fi_full, cid_next)
+                                oid_next = torch.where(mfi3, oid_fi_full, oid_next)
+
+                            if bool(m_free_upd.any().item()):
+                                (
+                                    K_wrk_new,
+                                    V_wrk_new,
+                                    cid_wrk_new,
+                                    oid_wrk_new,
+                                    r_wrk,
+                                    rl_wrk,
+                                    se_wrk,
+                                    rr_wrk,
+                                ) = self._update_kv_partition(
+                                    head_key,
+                                    K_old_wrk,
+                                    V_old_wrk,
+                                    cid_old_wrk,
+                                    oid_old_wrk,
+                                    k_cand,
+                                    v_cand,
+                                    e_cand,
+                                    cid_cand,
+                                    oid_cand,
+                                    r_keep=wrk_q,
+                                    beta=beta,
+                                )
+                                K_free_full = torch.cat([K_old_pin, K_wrk_new], dim=2)
+                                V_free_full = torch.cat([V_old_pin, V_wrk_new], dim=3)
+                                cid_free_full = torch.cat([cid_old_pin, cid_wrk_new], dim=2)
+                                oid_free_full = torch.cat([oid_old_pin, oid_wrk_new], dim=2)
+                                mf4 = m_free_upd.view(batch_size, 1, 1, 1)
+                                mf3 = m_free_upd.view(batch_size, 1, 1)
+                                K_next = torch.where(mf4, K_free_full, K_next)
+                                V_next = torch.where(mf4, V_free_full, V_next)
+                                cid_next = torch.where(mf3, cid_free_full, cid_next)
+                                oid_next = torch.where(mf3, oid_free_full, oid_next)
+                                r_pad_f = torch.cat(
+                                    [torch.zeros((batch_size, n_grp_local, pin_q, r_grp), device=device, dtype=r_wrk.dtype), r_wrk],
+                                    dim=2,
+                                )
+                                rl_pad_f = torch.cat(
+                                    [torch.full((batch_size, n_grp_local, pin_q, r_grp), -20.0, device=device, dtype=rl_wrk.dtype), rl_wrk],
+                                    dim=2,
+                                )
+                                se_pad_f = torch.cat(
+                                    [torch.zeros((batch_size, n_grp_local, pin_q, r_grp), device=device, dtype=se_wrk.dtype), se_wrk],
+                                    dim=2,
+                                )
+                                replace_r_mat = torch.where(mf4, r_pad_f, replace_r_mat)
+                                replace_logit_mat = torch.where(mf4, rl_pad_f, replace_logit_mat)
+                                replace_sim_e = torch.where(mf4, se_pad_f, replace_sim_e)
+                                rep_rates.append(rr_wrk)
+
+                        m_pin = write_mode == 2
+                        if bool(m_pin.any().item()):
+                            (
+                                K_pin_new,
+                                V_pin_new,
+                                cid_pin_new,
+                                oid_pin_new,
+                                r_pin,
+                                rl_pin,
+                                se_pin,
+                                rr_pin,
+                            ) = self._update_kv_partition(
+                                head_key,
+                                K_old_pin,
+                                V_old_pin,
+                                cid_old_pin,
+                                oid_old_pin,
+                                k_cand,
+                                v_cand,
+                                e_cand,
+                                cid_cand,
+                                oid_cand,
+                                r_keep=pin_q,
+                                beta=beta,
+                            )
+                            K_pin_full = torch.cat([K_pin_new, K_old_wrk], dim=2)
+                            V_pin_full = torch.cat([V_pin_new, V_old_wrk], dim=3)
+                            cid_pin_full = torch.cat([cid_pin_new, cid_old_wrk], dim=2)
+                            oid_pin_full = torch.cat([oid_pin_new, oid_old_wrk], dim=2)
+                            mp4 = m_pin.view(batch_size, 1, 1, 1)
+                            mp3 = m_pin.view(batch_size, 1, 1)
+                            K_next = torch.where(mp4, K_pin_full, K_next)
+                            V_next = torch.where(mp4, V_pin_full, V_next)
+                            cid_next = torch.where(mp3, cid_pin_full, cid_next)
+                            oid_next = torch.where(mp3, oid_pin_full, oid_next)
+                            r_pad_p = torch.cat(
+                                [r_pin, torch.zeros((batch_size, n_grp_local, wrk_q, r_grp), device=device, dtype=r_pin.dtype)],
+                                dim=2,
+                            )
+                            rl_pad_p = torch.cat(
+                                [rl_pin, torch.full((batch_size, n_grp_local, wrk_q, r_grp), -20.0, device=device, dtype=rl_pin.dtype)],
+                                dim=2,
+                            )
+                            se_pad_p = torch.cat(
+                                [se_pin, torch.zeros((batch_size, n_grp_local, wrk_q, r_grp), device=device, dtype=se_pin.dtype)],
+                                dim=2,
+                            )
+                            replace_r_mat = torch.where(mp4, r_pad_p, replace_r_mat)
+                            replace_logit_mat = torch.where(mp4, rl_pad_p, replace_logit_mat)
+                            replace_sim_e = torch.where(mp4, se_pad_p, replace_sim_e)
+                            rep_rates.append(rr_pin)
+
+                        replace_rate_val = sum(rep_rates) / len(rep_rates) if rep_rates else 0.0
+                    else:
                         (
-                            K_old_eff,
-                            V_old_eff,
-                            p_old_adj,
-                            p_new_adj,
+                            K_next,
+                            V_next,
+                            cid_next,
+                            oid_next,
                             replace_r_mat,
+                            replace_logit_mat,
                             replace_sim_e,
                             replace_rate_val,
-                        ) = self._atomic_replace_kv(
-                            head_key, K_old, V_old, p_old, k_cand, v_cand, p_new, e_cand
+                        ) = self._update_kv_partition(
+                            head_key,
+                            K_old,
+                            V_old,
+                            cid_old,
+                            oid_old,
+                            k_cand,
+                            v_cand,
+                            e_cand,
+                            cid_cand,
+                            oid_cand,
+                            r_keep=r_grp,
+                            beta=beta,
                         )
-                        K_pool = torch.cat([K_old_eff, k_cand], dim=2)
-                        V_pool = torch.cat([V_old_eff, v_cand], dim=3)
-                        p_pool = torch.cat([p_old_adj, p_new_adj], dim=2)
-                    else:
-                        e_old = self._project_conflict_keys(head_key, K_old, update_ema=False)
-                        sim_e = torch.matmul(e_old, e_cand.transpose(-1, -2))  # (B, G, R_old, Q_new)
-                        theta = torch.sigmoid(self.erase_theta_logits[head_key])
-                        tau = F.softplus(self.erase_tau_logits[head_key]) + 1.0
-                        g_match = self._deadzone_erase_gate(sim_e, theta, tau)
-
-                        v_old_u = F.normalize(V_old.transpose(-1, -2), p=2, dim=-1, eps=1e-6)
-                        v_new_u = F.normalize(v_cand.transpose(-1, -2), p=2, dim=-1, eps=1e-6)
-                        sim_v = torch.matmul(v_old_u, v_new_u.transpose(-1, -2))
-                        u_theta = torch.sigmoid(self.update_v_theta_logits[head_key])
-                        u_tau = F.softplus(self.update_v_tau_logits[head_key]) + 1.0
-                        g_update = torch.sigmoid(u_tau * (u_theta - sim_v))
-
-                        e_mat = g_match * g_update
-                        c_old_max, best_j = e_mat.max(dim=-1)
-                        p_match_new = torch.gather(p_new, -1, best_j)
-                        accept_gate = torch.sigmoid(8.0 * (p_match_new - p_old + 0.15))
-                        eff_erase = c_old_max * accept_gate
-                        p_old_adj = p_old * (1.0 - eff_erase)
-
-                        c_new_max, best_i = e_mat.max(dim=-2)
-                        p_old_matched = torch.gather(p_old, -1, best_i)
-                        replace_boost = torch.sigmoid(12.0 * (c_new_max - 0.5)) * F.relu(
-                            p_old_matched + 0.05 - p_new
-                        )
-                        p_new_adj = (p_new + replace_boost).clamp(max=1.0)
-                        replace_r_mat = e_mat * torch.sigmoid(
-                            8.0 * (p_new.unsqueeze(-2) - p_old.unsqueeze(-1) + 0.15)
-                        )
-                        replace_sim_e = sim_e
-                        replace_rate_val = float(eff_erase.detach().mean().item())
-
-                        K_pool = torch.cat([K_old, k_cand], dim=2)
-                        V_pool = torch.cat([V_old, v_cand], dim=3)
-                        p_pool = torch.cat([p_old_adj, p_new_adj], dim=2)
-
-                    beta = self.diversity_beta_v if "v_proj" in head_key else self.diversity_beta_up
-                    K_pool_div = (
-                        self._transform_kv_keys(head_key, K_pool, update_ema=False)[0]
-                        if (self.kv_use_ema_centering or self.kv_metric_rank > 0)
-                        else None
-                    )
-                    K_next, V_next = self._greedy_st_select(
-                        K_pool, V_pool, p_pool, r_keep=r_grp, beta=beta, K_div=K_pool_div
-                    )
 
                 A_next, B_next = self.derive_read_ab(head_key, K_next, V_next)
                 for local_i, spec_idx in enumerate(indices):
@@ -2025,8 +2515,13 @@ class DirectKVMemoryWriter(nn.Module):
                         cand_alpha_key=alpha_key_grp[:, local_i],
                         cand_k_tilde=k_cand_tilde[:, local_i],
                         replace_r_mat=replace_r_mat[:, local_i] if replace_r_mat is not None else None,
+                        replace_logit_mat=replace_logit_mat[:, local_i] if replace_logit_mat is not None else None,
                         replace_sim_e=replace_sim_e[:, local_i] if replace_sim_e is not None else None,
                         replace_rate=replace_rate_val,
+                        slot_chunk_id=cid_next[:, local_i],
+                        slot_orig_idx=oid_next[:, local_i],
+                        prev_slot_chunk_id=prev_cid_grp[:, local_i] if prev_cid_grp is not None else None,
+                        prev_slot_orig_idx=prev_oid_grp[:, local_i] if prev_oid_grp is not None else None,
                     )
                 continue
 
@@ -2123,6 +2618,8 @@ class DirectKVMemoryWriter(nn.Module):
             min_write_loss=torch.stack(min_write_terms).mean()
             if min_write_terms
             else None,
+            write_gate_logits=write_gate_logits,
+            write_mode=write_mode,
         )
 
 

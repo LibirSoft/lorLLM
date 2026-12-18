@@ -1,0 +1,2701 @@
+<!DOCTYPE html>
+<html lang="tr" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>lorLLM Matematiksel Atlası — Bağlamsız ve Durumlu LLM Matematiği</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Google Fonts: Inter & JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <!-- KaTeX for Publication-Grade Math Rendering -->
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace'],
+          },
+          colors: {
+            obsidian: '#07090e',
+            panel: '#0d111a',
+            card: '#111724',
+            borderdark: '#1e293b',
+            neoncyan: '#22d3ee',
+            neonemerald: '#34d399',
+            neonamber: '#fbbf24',
+            neonrose: '#fb7185',
+            neonviolet: '#a78bfa'
+          }
+        }
+      }
+    }
+  </script>
+
+  <style>
+    :root {
+      color-scheme: dark;
+    }
+    body {
+      background-color: #07090e;
+      color: #e2e8f0;
+      font-family: 'Inter', sans-serif;
+      overflow-x: hidden;
+    }
+    /* Custom Scrollbars */
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #090d16;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #1e293b;
+      border-radius: 9999px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #334155;
+    }
+    /* Custom Range Sliders */
+    input[type="range"] {
+      -webkit-appearance: none;
+      appearance: none;
+      background: #1e293b;
+      height: 6px;
+      border-radius: 999px;
+      outline: none;
+    }
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: #22d3ee;
+      cursor: pointer;
+      border: 2px solid #07090e;
+      box-shadow: 0 0 10px rgba(34, 211, 238, 0.55);
+      transition: transform 0.12s ease;
+    }
+    input[type="range"]::-webkit-slider-thumb:hover {
+      transform: scale(1.15);
+    }
+    .katex-display {
+      margin: 0.5em 0 !important;
+      overflow-x: auto;
+      overflow-y: hidden;
+      padding: 0.4rem 0;
+    }
+    .glow-cyan {
+      box-shadow: 0 0 24px -6px rgba(34, 211, 238, 0.25);
+    }
+    .glow-emerald {
+      box-shadow: 0 0 24px -6px rgba(52, 211, 153, 0.25);
+    }
+    .grid-bg {
+      background-image: radial-gradient(rgba(148, 163, 184, 0.08) 1px, transparent 1px);
+      background-size: 20px 20px;
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col bg-obsidian text-slate-200 selection:bg-cyan-500/30 selection:text-cyan-200">
+
+  <!-- TOP HEADER BAR -->
+  <header class="sticky top-0 z-40 h-16 bg-panel/90 backdrop-blur-md border-b border-slate-800/80 px-4 lg:px-6 flex items-center justify-between">
+    <div class="flex items-center gap-3">
+      <button id="mobileMenuBtn" class="lg:hidden p-2 rounded-lg bg-slate-800/70 hover:bg-slate-700 text-slate-200 transition" aria-label="Menüyü Aç">
+        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16"/>
+        </svg>
+      </button>
+      <div class="flex items-center gap-2.5">
+        <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-cyan-500/20 via-emerald-500/20 to-violet-500/20 border border-cyan-400/40 flex items-center justify-center font-mono font-bold text-cyan-300 text-sm shadow-inner">
+          ΔW
+        </div>
+        <div>
+          <h1 class="text-sm sm:text-base font-bold tracking-tight text-white flex items-center gap-2">
+            lorLLM Matematiksel Atlası
+            <span class="hidden md:inline-block text-[11px] font-mono font-medium px-2 py-0.5 rounded-full bg-cyan-500/10 text-cyan-300 border border-cyan-500/30">
+              DCM v5 → Phase 2
+            </span>
+          </h1>
+          <p class="text-[11px] text-slate-400 hidden sm:block">Bağlamsız ve Durumlu (Stateful) LLM Matematiği — Teker Teker İnteraktif Rehber</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- Progress & Overview Trigger -->
+    <div class="flex items-center gap-3 sm:gap-4">
+      <div class="hidden sm:flex flex-col items-end">
+        <div class="flex items-center gap-2 text-xs font-mono">
+          <span class="text-slate-400">Keşfedilen:</span>
+          <span id="progressCountText" class="text-emerald-400 font-semibold">1 / 16</span>
+        </div>
+        <div class="w-36 h-1.5 bg-slate-800 rounded-full overflow-hidden mt-1">
+          <div id="progressBarFill" class="h-full bg-gradient-to-r from-cyan-400 to-emerald-400 transition-all duration-300" style="width: 6.25%"></div>
+        </div>
+      </div>
+
+      <button id="openMapModalBtn" class="px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800/90 hover:bg-slate-700/90 text-slate-200 border border-slate-700 transition flex items-center gap-1.5">
+        <svg class="w-4 h-4 text-cyan-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 20l-5.447-2.724A1 1 0 013 16.382V5.618a1 1 0 011.447-.894L9 7m0 13l6-3m-6 3V7m6 10l4.553 2.276A1 1 0 0021 18.382V7.618a1 1 0 00-.553-.894L15 4m0 13V4m0 0L9 7"/>
+        </svg>
+        <span>16 Terim Haritası</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- MAIN WORKSPACE -->
+  <div class="flex-1 flex relative">
+
+    <!-- MOBILE BACKDROP -->
+    <div id="sidebarBackdrop" class="fixed inset-0 bg-black/60 backdrop-blur-xs z-30 hidden lg:hidden"></div>
+
+    <!-- LEFT SIDEBAR -->
+    <aside id="sidebar" class="fixed lg:sticky top-16 left-0 z-30 w-80 h-[calc(100vh-4rem)] bg-panel border-r border-slate-800/80 flex flex-col transform -translate-x-full lg:translate-x-0 transition-transform duration-200 ease-out shrink-0">
+      <!-- Search Box -->
+      <div class="p-3.5 border-b border-slate-800/80">
+        <div class="relative">
+          <svg class="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/>
+          </svg>
+          <input id="searchInput" type="text" placeholder="Terim veya formül ara (ör: Gram, KL, LoRA)..."
+            class="w-full pl-9 pr-8 py-2 text-xs rounded-lg bg-obsidian border border-slate-800 focus:border-cyan-500/60 focus:outline-none text-slate-200 placeholder-slate-500 transition" />
+          <button id="clearSearchBtn" class="hidden absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300 text-xs">✕</button>
+        </div>
+      </div>
+
+      <!-- Navigation List -->
+      <nav id="sidebarNav" class="flex-1 overflow-y-auto p-3 space-y-5">
+        <!-- Populated dynamically -->
+      </nav>
+
+      <!-- Sidebar Footer -->
+      <div class="p-3 border-t border-slate-800/80 bg-obsidian/50 flex items-center justify-between text-[11px] text-slate-400">
+        <span>Klavye: <kbd class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 font-mono">←</kbd> <kbd class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 font-mono">→</kbd></span>
+        <button id="markAllResetBtn" class="text-cyan-400 hover:underline">İlerlemeyi Sıfırla</button>
+      </div>
+    </aside>
+
+    <!-- MAIN CONTENT AREA -->
+    <main class="flex-1 min-w-0 grid-bg">
+      <div class="max-w-5xl mx-auto px-4 sm:px-6 lg:px-10 py-6 sm:py-8 space-y-6">
+
+        <!-- TOP WALKTHROUGH BAR -->
+        <div class="flex flex-wrap items-center justify-between gap-3 bg-panel/90 border border-slate-800/90 rounded-2xl p-3 sm:px-5 shadow-lg">
+          <button id="prevBtnTop" class="px-3.5 py-2 rounded-xl text-xs sm:text-sm font-medium bg-slate-800/80 hover:bg-slate-700 disabled:opacity-35 disabled:pointer-events-none text-slate-200 transition flex items-center gap-1.5">
+            <span>←</span>
+            <span>Önceki Terim</span>
+          </button>
+
+          <div class="flex items-center gap-3">
+            <span id="stepCounterBadge" class="font-mono text-xs sm:text-sm px-3 py-1 rounded-full bg-cyan-500/10 border border-cyan-500/30 text-cyan-300 font-semibold">
+              Terim 1 / 16
+            </span>
+            <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
+              <input id="toggleReadCheckbox" type="checkbox" class="w-4 h-4 rounded accent-emerald-400 cursor-pointer" />
+              <span>Öğrenildi İşaretle</span>
+            </label>
+          </div>
+
+          <button id="nextBtnTop" class="px-3.5 py-2 rounded-xl text-xs sm:text-sm font-medium bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 disabled:opacity-35 disabled:pointer-events-none text-cyan-200 transition flex items-center gap-1.5">
+            <span>Sonraki Terim</span>
+            <span>→</span>
+          </button>
+        </div>
+
+        <!-- TERM HEADER & CONCEPT CARDS -->
+        <article id="termArticle" class="space-y-6">
+          <!-- Hero Card -->
+          <div class="bg-card/95 border border-slate-800 rounded-2xl p-5 sm:p-7 shadow-xl relative overflow-hidden">
+            <div class="absolute -top-24 -right-24 w-64 h-64 bg-cyan-500/5 rounded-full blur-3xl pointer-events-none"></div>
+            <div class="flex flex-wrap items-center gap-2 mb-3">
+              <span id="termSectionBadge" class="text-[11px] font-mono uppercase tracking-wider px-2.5 py-1 rounded-md bg-cyan-500/10 text-cyan-300 border border-cyan-500/25"></span>
+              <span id="termRoleBadge" class="text-[11px] font-mono px-2.5 py-1 rounded-md bg-violet-500/10 text-violet-300 border border-violet-500/25"></span>
+            </div>
+            <h2 id="termTitle" class="text-xl sm:text-3xl font-extrabold text-white tracking-tight leading-snug"></h2>
+            <p id="termSubtitle" class="mt-2 text-sm sm:text-base text-slate-400 leading-relaxed"></p>
+          </div>
+
+          <!-- Context & Intuition 2-Column Grid -->
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            <!-- Sohbette Neden Geçti -->
+            <section class="bg-card/90 border border-slate-800 rounded-2xl p-5 sm:p-6 flex flex-col justify-between">
+              <div>
+                <div class="flex items-center gap-2 text-amber-300 text-xs font-mono uppercase tracking-wider mb-2.5">
+                  <span class="w-2 h-2 rounded-full bg-amber-400"></span>
+                  <span>Sohbette Neden Geçti? (lorLLM Bağlamı)</span>
+                </div>
+                <div id="termContext" class="text-sm text-slate-300 leading-relaxed space-y-2.5"></div>
+              </div>
+            </section>
+
+            <!-- Mühendislik Sezgisi -->
+            <section class="bg-card/90 border border-slate-800 rounded-2xl p-5 sm:p-6 flex flex-col justify-between">
+              <div>
+                <div class="flex items-center gap-2 text-emerald-300 text-xs font-mono uppercase tracking-wider mb-2.5">
+                  <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+                  <span>Mühendislik Sezgisi (Ne İşe Yarar?)</span>
+                </div>
+                <div id="termIntuition" class="text-sm text-slate-300 leading-relaxed space-y-2.5"></div>
+              </div>
+            </section>
+          </div>
+
+          <!-- Mathematical Formula & Symbol Anatomy -->
+          <section class="bg-card/95 border border-slate-800 rounded-2xl p-5 sm:p-6 shadow-lg">
+            <div class="flex items-center justify-between flex-wrap gap-2 mb-4">
+              <div class="flex items-center gap-2 text-cyan-300 text-xs font-mono uppercase tracking-wider">
+                <span class="w-2 h-2 rounded-full bg-cyan-400"></span>
+                <span>Matematiksel Formül & Değişkenlerin Anatomisi</span>
+              </div>
+              <span class="text-[11px] font-mono text-slate-500">Sembollerin üzerine gelerek veya tablodan inceleyebilirsiniz</span>
+            </div>
+
+            <!-- Formula Box -->
+            <div id="termFormulaBox" class="bg-obsidian border border-slate-800/90 rounded-xl p-4 sm:p-6 text-center text-base sm:text-lg text-slate-100 overflow-x-auto glow-cyan">
+              <!-- KaTeX rendered here -->
+            </div>
+
+            <!-- Variables Breakdown Grid -->
+            <div id="termSymbolsGrid" class="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              <!-- Symbol cards populated dynamically -->
+            </div>
+          </section>
+
+          <!-- LIVE INTERACTIVE LAB -->
+          <section class="bg-gradient-to-b from-card to-panel border border-cyan-500/30 rounded-2xl p-5 sm:p-7 shadow-2xl glow-cyan">
+            <div class="flex flex-wrap items-center justify-between gap-2 pb-4 mb-5 border-b border-slate-800">
+              <div class="flex items-center gap-2.5">
+                <span class="relative flex h-3 w-3">
+                  <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                  <span class="relative inline-flex rounded-full h-3 w-3 bg-emerald-500"></span>
+                </span>
+                <h3 class="text-sm sm:text-base font-bold text-white tracking-tight">Canlı İnteraktif Laboratuvar</h3>
+              </div>
+              <span id="labSubtitleBadge" class="text-[11px] font-mono px-2.5 py-1 rounded-full bg-emerald-500/10 text-emerald-300 border border-emerald-500/25">
+                Parametreleri değiştirerek denklemi canlı test edin
+              </span>
+            </div>
+
+            <!-- Dynamic Interactive Playground Container -->
+            <div id="interactiveLabContainer" class="space-y-5">
+              <!-- Injected per term -->
+            </div>
+          </section>
+        </article>
+
+        <!-- BOTTOM WALKTHROUGH BAR -->
+        <div class="flex flex-wrap items-center justify-between gap-4 bg-panel/90 border border-slate-800/90 rounded-2xl p-4 sm:px-6">
+          <button id="prevBtnBottom" class="px-4 py-2.5 rounded-xl text-xs sm:text-sm font-medium bg-slate-800 hover:bg-slate-700 disabled:opacity-35 disabled:pointer-events-none text-slate-200 transition flex items-center gap-2">
+            <span>←</span>
+            <span id="prevTermLabel">Önceki</span>
+          </button>
+
+          <button id="nextBtnBottom" class="px-5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold bg-gradient-to-r from-cyan-500 to-emerald-500 hover:from-cyan-400 hover:to-emerald-400 text-slate-950 disabled:opacity-35 disabled:pointer-events-none transition flex items-center gap-2 shadow-lg">
+            <span id="nextTermLabel">Sonraki Terime Geç</span>
+            <span>→</span>
+          </button>
+        </div>
+
+      </div>
+    </main>
+  </div>
+
+  <!-- 16-TERM OVERVIEW MODAL -->
+  <div id="mapModal" class="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm hidden items-center justify-center p-4">
+    <div class="bg-panel border border-slate-700 rounded-2xl max-w-4xl w-full max-h-[88vh] flex flex-col shadow-2xl overflow-hidden">
+      <div class="p-4 sm:px-6 border-b border-slate-800 flex items-center justify-between">
+        <div>
+          <h3 class="text-base sm:text-lg font-bold text-white">lorLLM Matematiksel Atlası — 16 Kavram Haritası</h3>
+          <p class="text-xs text-slate-400">Herhangi bir terime tıklayarak doğrudan ilgili interaktif laboratuvara atlayabilirsiniz.</p>
+        </div>
+        <button id="closeMapModalBtn" class="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300">✕</button>
+      </div>
+      <div id="mapModalContent" class="p-4 sm:p-6 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <!-- Populated dynamically -->
+      </div>
+    </div>
+  </div>
+
+  <!-- APPLICATION SCRIPT -->
+  <script>
+    // ============================================================================
+    // 1. COMPLETE DATA FOR ALL 16 MATHEMATICAL & ALGORITHMIC TERMS
+    // ============================================================================
+    const SECTIONS = [
+      { id: 1, title: "BÖLÜM 1: Mevcut Mimarinin Darboğazı" },
+      { id: 2, title: "BÖLÜM 2: Düşük Ranklı Parametrik Hafıza" },
+      { id: 3, title: "BÖLÜM 3: Girişim (Cross-Talk) ve Diklik Matematiği" },
+      { id: 4, title: "BÖLÜM 4: Streaming, Silme ve Organik Unutma" },
+      { id: 5, title: "BÖLÜM 5: Öğrenme Dinamikleri & Geri Çağırma Refleksi" }
+    ];
+
+    const TERMS = [
+      // ---------------- SECTION 1 ----------------
+      {
+        id: 1,
+        sectionId: 1,
+        role: "Hesaplama & Bellek Karmaşıklığı",
+        title: "1. O(N²) Dikkat Karmaşıklığı vs. O(1) Sabit Durum Matrisi",
+        subtitle: "Sohbet uzadıkça şişen KV-Cache darboğazına karşı sabit boyutlu hafıza matrisinin ölçeklenme yasası.",
+        context: `<p>Sohbetimizin en başında şunu tespit ettik: Klasik Transformer'lar <strong>durumsuz (stateless)</strong> çalışır. 100. mesajı attığında bile ilk mesajdaki <em>"Selam"</em> kelimesini yeniden işlemek ya da devasa bir <strong>KV-Cache</strong> içinde tutmak zorundadır.</p>
+                  <p><code>lorLLM</code> ise geçmişi ham token dizisi olarak biriktirmek yerine sabit boyutlu bir <code>Dynamic LoRA</code> matrisine gömer; böylece bellek tüketimini dizi uzunluğu $N$'den tamamen bağımsız yani $O(1)$ yapar.</p>`,
+        intuition: `<p><strong>Büyük-O ($O$) notasyonu</strong>, girdi büyüdüğünde maliyetin nasıl patladığını gösterir:</p>
+                    <ul class="list-disc pl-5 space-y-1">
+                      <li><strong>$O(N^2)$ (Karesel):</strong> Metin 10 kat uzarsa tüm dikkat matrisi maliyeti <strong>100 kat</strong> artar.</li>
+                      <li><strong>$O(N)$ (Doğrusal KV-Cache):</strong> Üretim anında geçmiş K ve V vektörlerini önbellekte tutarsan bellek her kelimede doğrusal şişer; 1M tokenda onlarca GB VRAM yer.</li>
+                      <li><strong>$O(1)$ (Sabit Durum):</strong> İster 500 token konuş ister 5 milyon token; hafıza matrisinin boyutu ($d \\times r$) hep aynı megabaytta kalır.</li>
+                    </ul>`,
+        latex: `\\text{Tam Dikkat FLOPs} \\sim \\mathcal{O}(N^2 \\cdot d), \\quad \\text{KV-Cache} \\sim \\mathcal{O}(N \\cdot L \\cdot d) \\quad \\Longleftrightarrow \\quad \\text{DCM Bellek} = \\mathcal{O}(L \\cdot d \\cdot r) = \\mathcal{O}(1)_N`,
+        symbols: [
+          { sym: "N", desc: "Toplam bağlam / sohbet geçmişi token sayısı" },
+          { sym: "d", desc: "Modelin gizli boyut genişliği (hidden dimension, ör. 2048)" },
+          { sym: "L", desc: "Transformer katman sayısı (ör. 28 katman)" },
+          { sym: "r", desc: "Dynamic LoRA rank değeri (ör. 16 veya 32, r ≪ d)" },
+          { sym: "\\mathcal{O}(1)_N", desc: "N sonsuza gitse bile bellek boyutunun sabit kalması" }
+        ],
+        labHint: "Token uzunluğu N ve Rank r sürgüleriyle VRAM farkını canlı inceleyin"
+      },
+      {
+        id: 2,
+        sectionId: 1,
+        role: "Olasılık Dağılımı & Odak Kaybı",
+        title: "2. Softmax Dikkat Dağılımı & Bağlam Zehirlenmesi (Context Poisoning)",
+        subtitle: "Neden 1 milyon token hatırlamak bazen modeli daha aptal yapar? Olasılık kütlesinin eski çöplere dağılması.",
+        context: `<p>Senin özellikle vurguladığın <em>"Ben modelin bazı şeyleri unutmasını istiyorum; bazen eski bir kelimeye takılı kalıp işi mahvediyor"</em> gözleminin tam matematiksel karşılığı burasıdır.</p>
+                  <p>Softmax fonksiyonu, toplamı <strong>zorunlu olarak 1</strong> olan bir pasta dağıtır. Geçmişteki iptal edilmiş kararlar KV-Cache'de durdukça bu pastadan pay çalarak aktif hedefi bulandırır.</p>`,
+        intuition: `<p>Softmax, sorgu vektörü $q$ ile geçmişteki tüm anahtarların ($k_i$) benzerlik skorlarını üstel ($\exp$) olarak büyütüp toplamlarına böler. Hiçbir skor tam sıfır olamaz ($\exp(z) > 0$).</p>
+                    <p>Sohbette vazgeçtiğin <em>"Port 8080"</em> veya binlerce satırlık eski log hala bellekteyse, <strong>dikkat seyrelmesi (attention dilution)</strong> ve <strong>bağlam zehirlenmesi</strong> yaşanır. Aktif unutma ise paydadaki çöp terimleri silerek tüm odağı güncel karara kilitler.</p>`,
+        latex: `\\alpha_i = \\frac{\\exp\\left(\\frac{q^T k_i}{\\sqrt{d_k}}\\right)}{\\sum_{j=1}^{N} \\exp\\left(\\frac{q^T k_j}{\\sqrt{d_k}}\\right)}, \\qquad \\sum_{i=1}^{N} \\alpha_i = 1`,
+        symbols: [
+          { sym: "\\alpha_i", desc: "Modelin i'inci geçmiş tokena verdiği dikkat ağırlığı (0 ile 1 arası)" },
+          { sym: "q, k_i", desc: "Mevcut soru sorgusu (query) ve i'inci geçmiş anahtar vektörü (key)" },
+          { sym: "\\sqrt{d_k}", desc: "Skorların aşırı büyüyüp gradyanları kilitlemesini önleyen ölçek faktörü" },
+          { sym: "\\sum \\alpha_i = 1", desc: "Sabit bütçe yasası: Çöp tokenlara giden her puan gerçek hedeften çalınır" }
+        ],
+        labHint: "Gürültülü ve iptal edilmiş geçmiş mesajları ekleyip Softmax'in nasıl zehirlendiğini görün"
+      },
+      {
+        id: 3,
+        sectionId: 1,
+        role: "Temiz Omurga Mimarisi (Qwen3)",
+        title: "3. GQA (Grouped-Query Attention) & SwiGLU Aktivasyonu",
+        subtitle: "lorLLM deneylerinde neden hibrit modeller yerine saf GQA + SwiGLU tabanlı Qwen3 seçildi?",
+        context: `<p><code>lorLLM</code> kod tabanını incelerken en kritik deneysel hijyen kararlarından biri olarak <code>Qwen3-0.6B / 1.7B</code> seçimini övmüştük.</p>
+                  <p>İçinde gizli doğrusal dikkat (DeltaNet) bulunan hibrit bir model kullansaydın, bilginin senin <code>Dynamic LoRA</code> matrisinden mi yoksa modelin kendi iç reküransından mı geldiğini kanıtlayamazdın. Saf GQA + SwiGLU omurga bu deneyi tamamen şeffaf kılar.</p>`,
+        intuition: `<p><strong>GQA:</strong> Klasik dikkatte her sorgu kafasının (Query Head) kendine ait ayrı bir Key ve Value kafası vardır. GQA'da ise örneğin 16 Query kafası, sadece 4 adet Key-Value kafasını gruplar halinde paylaşır; KV-Cache'i küçültür ama hala $O(N)$ büyümeye mahkumdur.</p>
+                    <p><strong>SwiGLU:</strong> Modern Transformer MLP katmanlarının kalbidir. İki ayrı doğrusal projeksiyonun birini <em>Swish kapısından</em> geçirip diğeriyle eleman bazlı ($\odot$) çarpar. Bilgi enjeksiyonu için çok zengin bir doğrusal-olmayan geçit sunar.</p>`,
+        latex: `\\text{SwiGLU}(x) = \\Big(\\underbrace{\\text{Swish}_{\\beta}(x W_{\\text{gate}})}_{\\text{Akış Kapısı}} \\odot (x W_{\\text{up}})\\Big) W_{\\text{down}}, \\qquad \\text{Swish}_{\\beta}(z) = \\frac{z}{1 + e^{-\\beta z}}`,
+        symbols: [
+          { sym: "H_Q, H_{KV}", desc: "Sorgu (Query) kafa sayısı ve paylaşılan Key-Value grup kafa sayısı" },
+          { sym: "\\odot", desc: "Hadamard çarpımı (iki vektörün karşılıklı elemanlarının çarpılması)" },
+          { sym: "W_{\\text{gate}}, W_{\\text{up}}, W_{\\text{down}}", desc: "MLP bloğundaki kapılama, genişletme ve geri indirme ağırlık matrisleri" },
+          { sym: "\\text{Swish}(z)", desc: "Negatif bölgede yumuşak eğim bırakan pürüzsüz aktivasyon fonksiyonu" }
+        ],
+        labHint: "GQA kafa paylaşım oranını ve SwiGLU kapılama eğrisini ReLU/GELU ile kıyaslayın"
+      },
+      {
+        id: 4,
+        sectionId: 1,
+        role: "Mimari Paradigma Değişimi",
+        title: "4. Aktivasyon Uzayı vs. Parametre (Ağırlık) Uzayı",
+        subtitle: "Geçmişi 'okunan bir metin' olmaktan çıkarıp modelin nöronlarını büken 'geçici bir reflekse' dönüştürmek.",
+        context: `<p><code>lorLLM</code>'i piyasadaki <em>AutoCompressor / Gisting</em> gibi bağlam sıkıştırma projelerinden ayıran en keskin çizgi budur.</p>
+                  <p>Diğerleri geçmişi birkaç "özet vektöre" sıkıştırıp yine <strong>aktivasyon uzayında</strong> (KV-Cache başında) tutar. Sen ise geçmişi <strong>parametre uzayına ($\Delta W$)</strong> taşıyorsun.</p>`,
+        intuition: `<p>Bir mühendislik benzetmesi yapalım:</p>
+                    <ul class="list-disc pl-5 space-y-1">
+                      <li><strong>Aktivasyon Uzayı ($x$):</strong> Bisiklet sürerken gidona yapıştırdığın kullanım kılavuzunu her saniye gözünle okumaya çalışmaktır. Girdi dizisi uzar.</li>
+                      <li><strong>Parametre Uzayı ($W + \\Delta W$):</strong> Kas hafızasıdır. Kılavuz ortadan kalkar; nöronlar arasındaki sinaps ağırlıkları o oturum boyunca değişir. Yeni soru $x_{\\text{yeni}}$ geldiğinde doğrudan şekillenmiş ağırlıklardan geçer.</li>
+                    </ul>`,
+        latex: `\\underbrace{y = f_{W}\\big([x_{\\text{geçmiş}} \\,;\\, x_{\\text{yeni}}]\\big)}_{\\text{Aktivasyon Uzayı (KV-Cache / Soft-Tokens)}} \\quad \\longrightarrow \\quad \\underbrace{y = f_{W + \\Delta W(x_{\\text{geçmiş}})}\\big(x_{\\text{yeni}}\\big)}_{\\text{Parametre Uzayı (lorLLM Dynamic LoRA)}}`,
+        symbols: [
+          { sym: "W", desc: "Dondurulmuş (frozen) ana LLM ağırlıkları (ör. Qwen3 omurgası)" },
+          { sym: "[x_{\\text{geçmiş}}; x_{\\text{yeni}}]", desc: "Eski mesajlarla yeni mesajın uç uca eklenmiş uzun dizisi" },
+          { sym: "\\Delta W(x_{\\text{geçmiş}})", desc: "Sohbet geçmişinden üretilen geçici oturum ağırlık deltası" },
+          { sym: "x_{\\text{yeni}}", desc: "Modele o an verilen yalnızca güncel girdi/soru" }
+        ],
+        labHint: "Sinyal akışını Aktivasyon Uzayı ile Parametre Uzayı arasında değiştirip katman davranışını izleyin"
+      },
+
+      // ---------------- SECTION 2 ----------------
+      {
+        id: 5,
+        sectionId: 2,
+        role: "lorLLM Çekirdek Yapıtaşı",
+        title: "5. Düşük Ranklı Matris Ayrışımı (Dynamic LoRA: ΔW = B·A)",
+        subtitle: "Milyarlarca parametreyi kımıldatmadan incecik iki matrisin çarpımıyla devasa ağırlık uzayını bükme sanatı.",
+        context: `<p>Oturumu kaydetmek için <em>"15 MB'lık dosyayı diske yaz, unutmak için matrisi sıfırla"</em> zarafetini sağlayan matematiksel araç <strong>Düşük Ranklı Ayrışım (Low-Rank Decomposition)</strong> yapısıdır.</p>
+                  <p><code>Phase 0</code> testlerinde "Bu rank bu bilgiyi taşıyabiliyor mu?" diye ölçtüğün kapasite doğrudan buradaki $r$ sayısına bağlıdır.</p>`,
+        intuition: `<p>$4096 \\times 4096$ boyutundaki tek bir katman matrisi <strong>16.7 milyon</strong> sayı içerir; her mesajda bunu üretmek imkansızdır.</p>
+                    <p>Bunun yerine matrisi iki ince şeridin çarpımı olarak yazarız: Önce $A$ matrisi $4096$ boyutu dar bir boğaza ($r=16$) indirir, sonra $B$ matrisi tekrar $4096$ boyuta çıkarır. Toplam sayı $16.7$ milyondan <strong>$131$ bine (%99.2 tasarruf!)</strong> düşer ama hala $4096 \\times 4096$ boyutunda bir etki üretir.</p>`,
+        latex: `\\Delta W = B A \\in \\mathbb{R}^{d_{\\text{out}} \\times d_{\\text{in}}}, \\qquad B \\in \\mathbb{R}^{d_{\\text{out}} \\times r}, \\quad A \\in \\mathbb{R}^{r \\times d_{\\text{in}}}, \\quad r \\ll \\min(d_{\\text{in}}, d_{\\text{out}})`,
+        symbols: [
+          { sym: "d_{\\text{in}}, d_{\\text{out}}", desc: "Katmanın giriş ve çıkış vektör boyutları (ör. 2048 x 2048)" },
+          { sym: "r", desc: "Rank (darboğaz genişliği): Hafızanın kaç bağımsız kavram yönü tutabileceği" },
+          { sym: "A", desc: "Giriş vektörünü hafıza alt-uzayına izdüşüren (okuyan) anahtar matrisi" },
+          { sym: "B", desc: "Eşleşen hafıza sinyallerini çıkış uzayına enjekte eden değer matrisi" }
+        ],
+        labHint: "Boyut d ve Rank r sürgüleriyle sıkıştırma oranını ve MB cinsinden oturum boyutunu hesaplayın"
+      },
+      {
+        id: 6,
+        sectionId: 2,
+        role: "Gizli Matematiksel Köprü",
+        title: "6. İç Çarpım (Dot Product) & Doğrusal Dikkat Eşdeğerliği (ΔW·x = B(Ax))",
+        subtitle: "Dynamic LoRA katmanı aslında Softmax'sız bir Dikkat (Linear Attention) mekanizması gibi nasıl çalışır?",
+        context: `<p>Sohbette <code>k_proj/v_proj</code> ile <code>o_proj/MLP</code> katmanlarının farkını konuşurken şu kritik bağlantıyı kurmuştuk: Geçmiş tokenlar silindiğinde bile $\\Delta W x = B(Ax)$ işlemi mevcut token $x$'i geçmiş anahtarlarla çarpıp ilgili değeri residual stream'e enjekte eder!</p>`,
+        intuition: `<p>Parantezin sırasına dikkat et: Önce $z = A x$ hesaplanır. $A$'nın her bir satırı ($a_i^T$) geçmişte kaydettiğin bir <strong>anahtar (key)</strong> gibidir. Mevcut kelime $x$ ile $a_i$'nin <strong>iç çarpımı ($a_i^T x$)</strong>, "bu kelime o anıyla ne kadar rezonansa girdi?" skoru üretir.</p>
+                    <p>Ardından $B z$ çarpımı, rezonansa giren skorlarla $B$'nin sütunlarındaki <strong>değerleri ($b_i$)</strong> ağırlıklı olarak toplar. Yani LoRA = Parametrik Doğrusal Dikkat!</p>`,
+        latex: `\\Delta W x = B(Ax) = \\sum_{i=1}^{r} b_i \\underbrace{(a_i^T x)}_{\\text{İç Çarpım (Rezonans Skoru)} \\; z_i}`,
+        symbols: [
+          { sym: "x \\in \\mathbb{R}^{d}", desc: "O an katmana giren mevcut tokenın gizli durum vektörü" },
+          { sym: "a_i^T x", desc: "i'inci hafıza yuvası ile girdi arasındaki benzerlik (skaler sayı)" },
+          { sym: "z = Ax \\in \\mathbb{R}^r", desc: "Rank boyutundaki ara aktivasyon / hafıza rezonans vektörü" },
+          { sym: "b_i \\in \\mathbb{R}^{d}", desc: "i'inci yuvanın tetiklendiğinde modele ekleyeceği bilgi/değer vektörü" }
+        ],
+        labHint: "Adım adım matris çarpıcısında z = Ax rezonansını ve Bz değer enjeksiyonunu canlı izleyin"
+      },
+      {
+        id: 7,
+        sectionId: 2,
+        role: "Nörobilimden Matrise",
+        title: "7. İlişkisel Bellek (Associative Memory) & Hebbian Dış Çarpım Toplamı",
+        subtitle: "'Birlikte ateşlenen nöronlar birbirine bağlanır' ilkesiyle anahtar-değer çiftlerini tek bir matriste toplamak.",
+        context: `<p><code>lorLLM</code>'in <code>DirectKVMemoryWriter</code> aşamasına geçişinin temelinde, LoRA ağırlığını kara kutu bir ağ yerine açık bir <strong>İlişkisel Bellek (Associative Memory)</strong> matrisi olarak kurgulamak yatıyor.</p>`,
+        intuition: `<p>İç çarpım ($k^T x$) tek bir sayı üretirken, <strong>dış çarpım ($v k^T$)</strong> koca bir <strong>matris</strong> üretir! Bu matris "Eğer sağdan $k$ anahtarıyla çarpılırsam dışarıya $v$ değerini ver" diyen bir kilit-anahtar kaydıdır.</p>
+                    <p>Birden fazla anıyı kaydetmek için bunların dış çarpımlarını üst üste toplarsın: $M = \\sum v_i k_i^T$. Okurken $M k_q$ yaptığında aradığın $v_q$ dışarı çıkar — tabii anahtarlar birbirine karışmıyorsa!</p>`,
+        latex: `M = \\sum_{i=1}^{n} v_i k_i^T \\quad \\Longrightarrow \\quad M k_q = \\underbrace{v_q (k_q^T k_q)}_{\\text{İstenen Anı (Sinyal)}} + \\underbrace{\\sum_{i \\neq q} v_i (k_i^T k_q)}_{\\text{Diğer Anıların Sızıntısı (Gürültü)}}`,
+        symbols: [
+          { sym: "v_i k_i^T", desc: "Dış çarpım (Outer Product): Sütun vektörü × Satır vektörü = Matris" },
+          { sym: "M", desc: "n adet anahtar-değer bilgisinin üst üste yazıldığı hafıza matrisi" },
+          { sym: "k_q", desc: "Hatırlamak istediğimiz bilginin sorgu anahtarı" },
+          { sym: "k_i^T k_q", desc: "Diğer anahtarların sorguyla örtüşme miktarı (0 olmasını isteriz!)" }
+        ],
+        labHint: "4x4 İlişkisel Bellek matrisine yeni anılar yazıp sorgulama sırasında sızıntıyı test edin"
+      },
+
+      // ---------------- SECTION 3 ----------------
+      {
+        id: 8,
+        sectionId: 3,
+        role: "Geometrik Temel",
+        title: "8. Diklik (Orthogonality) & Girişim (Cross-Talk / Interference)",
+        subtitle: "Düşük ranklı matrise yazılan bilgiler neden birbirine karışır ve 90 derecelik açı bunu nasıl çözer?",
+        context: `<p>Sohbette <em>"Perceiver tarzı ağırlık üretenler keskin bilgi geri çağırmada çuvallıyor çünkü sütunlar birbiriyle çarpışıyor (interference)"</em> demiştik. Bu çarpışmanın geometrik adı diklik kaybıdır.</p>`,
+        intuition: `<p>İki anahtar vektörü $k_1$ ve $k_2$ uzayda birbirine yakın yöndeyse (aralarındaki açı $\\theta$ dar ise), $\\cos(\\theta)$ sıfırdan büyük çıkar. Sonuç: Sen modele <em>"Veritabanı portunu söyle ($k_1$)"</em> dediğinde, model sana portla birlikte <em>"Redis şifresini ($v_2$)"</em> de bulamaç halinde karıştırıp verir (<strong>Cross-Talk</strong>).</p>
+                    <p>Eğer anahtarlar birbirine tam <strong>dik ($\\theta = 90^\\circ$)</strong> ise $\\cos(90^\\circ) = 0$ olur; gürültü terimi matematiksel olarak yok olur!</p>`,
+        latex: `k_i^T k_j = \\|k_i\\| \\, \\|k_j\\| \\cos(\\theta_{ij}) \\qquad \\text{Diklik Şartı: } \\theta_{ij} = 90^\\circ \\implies k_i^T k_j = 0`,
+        symbols: [
+          { sym: "\\theta_{ij}", desc: "Uzayda iki farklı bilginin anahtar vektörleri arasındaki açı" },
+          { sym: "\\cos(\\theta_{ij})", desc: "Yön benzerliği: 0 ise tam bağımsız (dik), 1 ise üst üste binmiş" },
+          { sym: "\\text{SNR}", desc: "Sinyal-Gürültü Oranı: Doğru cevabın sızan yanlış bilgilere oranı" }
+        ],
+        labHint: "2B Vektör Tuvalinde k₂ vektörünü sürükleyerek açıyı değiştirin ve Cross-Talk sızıntısını gözlemleyin"
+      },
+      {
+        id: 9,
+        sectionId: 3,
+        role: "lorLLM v5 İmza Yeniliği",
+        title: "9. Gram Matrisi (G = KᵀK) & Gram-Whitening (Beyazlatma)",
+        subtitle: "lorLLM'in v5 sıçraması: Birbirine benzeyen bulanık anahtarları cerrahi olarak dikleştirip ayrıştırmak.",
+        context: `<p><code>phase1_v5_whitened_kv</code> config dosyasındaki <strong>Gram-whitened keys</strong> yaklaşımını senin projenin en özgün imzası olarak öne çıkarmıştık. Doğal dildeki kelimeler doğası gereği birbirine dik değildir; onları dikleştiren mekanizma Gram-Whitening'dir.</p>`,
+        intuition: `<p><strong>Gram Matrisi ($G = K^T K$):</strong> Elindeki tüm anahtarların birbiriyle olan iç çarpım tablosudur. Köşegen dışındaki parlak sayılar "bu iki bilgi birbirine karışıyor!" alarmıdır.</p>
+                    <p><strong>Beyazlatma (Whitening):</strong> Gram matrisinin ters kareköküyle anahtarları çarptığında, birbirine yapışık duran vektörleri yelpaze gibi açıp aralarını $90^\\circ$ yapar. Yeni Gram matrisi pırıl pırıl bir <strong>Birim Matris ($I$)</strong> olur; her bilgi kendi özel kanalına kavuşur.</p>`,
+        latex: `G = K^T K \\in \\mathbb{R}^{n \\times n}, \\qquad \\tilde{K} = K (K^T K + \\lambda I)^{-1/2} \\quad \\Longrightarrow \\quad \\tilde{K}^T \\tilde{K} \\approx I`,
+        symbols: [
+          { sym: "G_{ij} = k_i^T k_j", desc: "Gram matrisinin (i,j) hücresi: i ve j anahtarlarının çarpışma şiddeti" },
+          { sym: "\\lambda I", desc: "Sayısal kararlılık (Tikhonov / Ridge) terimi: Sıfıra bölmeyi önler" },
+          { sym: "\\tilde{K}", desc: "Beyazlatılmış (birbirine dikleştirilmiş) temiz anahtar matrisi" },
+          { sym: "I", desc: "Köşegeni 1, diğer her yeri 0 olan kusursuz Birim Matris (Identity)" }
+        ],
+        labHint: "Korelasyonlu anahtarlar üretip Gram Matrisini inceleyin ve 'Gram-Whitening Uygula' ile çapraz gürültüyü yok edin"
+      },
+      {
+        id: 10,
+        sectionId: 3,
+        role: "En Küçük Kareler Çözümü",
+        title: "10. Moore-Penrose Sözde-Ters Projeksiyonu (Pseudo-Inverse: K⁺)",
+        subtitle: "Kaba Hebbian toplamından kusursuz doğrusal denklem çözümüne geçiş: ΔW·K = V denklemini tam çözmek.",
+        context: `<p>Sohbette <em>"Gram matrisi üzerinden beyazlatma yapmak, kaba bir Hebbian toplamını neredeyse sözde-ters (pseudo-inverse) projeksiyonuna çevirir"</em> demiştik. <code>multi_hop</code> ve <code>key_value</code> görevlerinde Exact Match sıçramasını sağlayan matematiksel tavan budur.</p>`,
+        intuition: `<p>Normalde $K$ matrisi kare olmadığı için ($d \\times n$) klasik tersini ($K^{-1}$) alamazsın. <strong>Moore-Penrose Sözde-Tersi ($K^+$)</strong>, "Hafıza matrisim $\\Delta W$ öyle bir matris olsun ki, içine hangi $k_i$ anahtarını verirsem vereyim çıkışta $v_i$ değerini <strong>en küçük karesel hatayla</strong> tam versin" probleminin kapalı-form (tek adımda) çözümüdür.</p>`,
+        latex: `\\Delta W^* = \\arg\\min_{\\Delta W} \\|\\Delta W K - V\\|_F^2 \\quad \\Longrightarrow \\quad \\Delta W^* = V K^+ = V (K^T K + \\lambda I)^{-1} K^T`,
+        symbols: [
+          { sym: "\\|\\cdot\\|_F^2", desc: "Frobenius normu: Matristeki tüm elemanların hata kareleri toplamı" },
+          { sym: "K^+", desc: "Moore-Penrose sözde-ters (pseudo-inverse) matrisi" },
+          { sym: "V", desc: "Saklanmak istenen hedef değer vektörleri matrisi" },
+          { sym: "\\Delta W^*", desc: "Tüm anahtarları hatasız kendi değerlerine eşleyen optimal ağırlık deltası" }
+        ],
+        labHint: "Saf Hebbian yazma ile Sözde-Ters (Pseudo-Inverse) yazmanın geri çağırma hatasını yan yana karşılaştırın"
+      },
+
+      // ---------------- SECTION 4 ----------------
+      {
+        id: 11,
+        sectionId: 4,
+        role: "Streaming Güncelleme & Silme",
+        title: "11. Kapılı Sil-ve-Yaz / Householder Projeksiyonu (Erase-and-Write)",
+        subtitle: "Ham metin yokken eski yanlış bilgiyi ('Port 8080') matristen kazıyıp yerine yenisini ('Port 9090') yazmak.",
+        context: `<p><code>Phase 2</code> streaming mimarisine geçerken işaret ettiğimiz en kritik sınav: 18. turda kullanıcı <em>"Portu 8080 değil 9090 yap"</em> dediğinde eski metin elimizde yok. Salt ekleme yaparsak 8080 ve 9090 üst üste biner; önce eski yönü silmemiz gerekir.</p>`,
+        intuition: `<p>Denklemdeki $(I - \\beta k_t k_t^T)$ çarpanı geometrik bir <strong>silgi</strong>dir:</p>
+                    <ul class="list-disc pl-5 space-y-1">
+                      <li>$\\beta = 0$: Hiç silmeden üstüne yazar (eski ve yeni bilgi karışır).</li>
+                      <li>$\\beta = 1$: Hafıza matrisinin $k_t$ anahtarı yönündeki eski bileşenini <strong>tamamen sıfırlar</strong> (dik izdüşüm silmesi), sonra $+ v_t k_t^T$ ile tertemiz yeni bilgiyi yazar!</li>
+                      <li>$\\beta = 2$: Householder yansıması (vektörü ayna gibi ters çevirir, norm korur).</li>
+                    </ul>`,
+        latex: `M_t = M_{t-1}\\underbrace{(I - \\beta k_t k_t^T)}_{\\text{Seçici Silme Operatörü}} + \\underbrace{v_t k_t^T}_{\\text{Yeni Bilgi Yazımı}}, \\qquad \\|k_t\\|_2 = 1`,
+        symbols: [
+          { sym: "M_{t-1}, M_t", desc: "Bir önceki turdan devralınan ve güncellenmiş yeni hafıza matrisi" },
+          { sym: "\\beta \\in [0, 1]", desc: "Öğrenilebilir silme kapısı (0: koru, 1: o anahtardaki eski kaydı tam sil)" },
+          { sym: "I - k_t k_t^T", desc: "k_t yönündeki uzay bileşenini sıfırlayan projeksiyon matrisi" }
+        ],
+        labHint: "Sunucu Portu güncelleme senaryosunda β silme kapısını değiştirerek 8080→9090 geçişini test edin"
+      },
+      {
+        id: 12,
+        sectionId: 4,
+        role: "Organik Streaming Kalbi",
+        title: "12. Recursive Least Squares (RLS) & Gated Delta Rule",
+        subtitle: "Tek seferlik Gram-Whitening'i kesintisiz akışa çevirmek: Sadece 'sürpriz' (beklenmeyen) bilgi geldiğinde öğrenmek.",
+        context: `<p>Senin <em>"Sürekli konuşmaya devam edebileceğimiz organik bir hal"</em> vizyonunu <code>v5</code>'teki Gram-whitening kalitesini bozmadan streaming'e taşıyan altın denklem budur.</p>`,
+        intuition: `<p>Yeni bir mesaj geldiğinde model hemen matrisi bozmaz; önce kendi hafızasına sorar: <em>"Ben bu konuda şu an ne hatırlıyorum?"</em> ($\\hat{v}_t = \\Delta W_{t-1} k_t$).</p>
+                    <p>Sonra gelen gerçek bilgiyle kendi hatırladığı arasındaki <strong>hatayı / sürprizi ($e_t = v_t - \\hat{v}_t$)</strong> ölçer:</p>
+                    <ul class="list-disc pl-5 space-y-1">
+                      <li>Kullanıcı bilinen bir şeyi tekrar ediyorsa $e_t \\approx 0$ çıkar → <strong>Matrise dokunulmaz!</strong></li>
+                      <li>Kullanıcı yepyeni bir karar verir veya fikrini değiştirirse $e_t$ büyür → <strong>Sadece o fark kadar cerrahi güncelleme yapılır!</strong></li>
+                    </ul>`,
+        latex: `\\hat{v}_t = \\Delta W_{t-1} k_t, \\qquad e_t = v_t - \\hat{v}_t, \\qquad \\Delta W_t = \\alpha_t \\Delta W_{t-1} + \\beta_t \\, e_t k_t^T`,
+        symbols: [
+          { sym: "\\hat{v}_t", desc: "Modelin mevcut hafıza matrisinden okuduğu anlık tahmin" },
+          { sym: "e_t", desc: "Sürpriz / Tahmin Hatası vektörü (Yeni bilgi - Hatırlanan bilgi)" },
+          { sym: "\\alpha_t", desc: "Genel hafıza tutma / sönümleme katsayısı (decay gate)" },
+          { sym: "\\beta_t", desc: "Adım boyu / yazma şiddeti kapısı (learning / write gate)" }
+        ],
+        labHint: "Çok turlu sohbet akışında Yeni Bilgi, Tekrar ve Fikir Değişimi mesajları gönderip sürpriz sinyalini izleyin"
+      },
+      {
+        id: 13,
+        sectionId: 4,
+        role: "Bilgi Kuramı & Sinaptik Budama",
+        title: "13. Düzenlileştirme (Decay α) & Shannon Entropi Kapasitesi",
+        subtitle: "Neden her detayı hatırlamamak bir hata değil avantajdır? Matrisin bit kapasitesi ve doğal unutma eğrisi.",
+        context: `<p>Sohbette iki kritik noktayı birleştirmiştik: (1) Önemsiz detayların silikleşmesi odaklanmayı sağlayan doğal bir <strong>düzenlileştirmedir (regularization)</strong>; (2) Ancak 64 karakterlik rastgele bir API anahtarı yüksek entropili olduğu için düşük ranklı matrisin <strong>Shannon kapasitesini</strong> doldurur.</p>`,
+        intuition: `<p><strong>Shannon Entropisi:</strong> Bir bilginin ne kadar "sıkıştırılamaz / rastgele" olduğunun ölçüsüdür. <em>"Backend'de Python kullanacağız"</em> cümlesi düşük entropilidir (anlamsal özetlenebilir). Rastgele <code>a8F#9kL2...</code> şifresi ise maksimum entropilidir; tek harfi bile kaybolsa bozulur.</p>
+                    <p><strong>Unutma Sönümü ($\\alpha < 1$):</strong> Her turda matrisi $\\alpha = 0.96$ gibi bir katsayıyla çarpmak, tekrar edilmeyen "Selam, nasılsın" gibi geçici gürültülerin üstel olarak sönümlenip yer açmasını sağlar.</p>`,
+        latex: `C_{\\max} \\propto r \\cdot (d_{\\text{in}} + d_{\\text{out}}) \\cdot b_{\\text{eff}} \\;\\text{bit}, \\qquad w_i(t + k) = \\alpha^k w_i(t) \\;\\; (0 < \\alpha < 1)`,
+        symbols: [
+          { sym: "C_{\\max}", desc: "Rank r olan bir Dynamic LoRA matrisinin taşıyabileceği teorik bilgi tavanı" },
+          { sym: "b_{\\text{eff}}", desc: "Parametre başına efektif bilgi biti (gürültü ve hassasiyet sonrası)" },
+          { sym: "\\alpha^k", desc: "Üzerinden k tur geçen ve tekrarlanmayan bir bilginin kalan iz gücü" }
+        ],
+        labHint: "Veri entropisi türünü, Rank r'yi ve α sönümleme hızını değiştirerek 20 turluk hafıza doluluğunu simüle edin"
+      },
+
+      // ---------------- SECTION 5 ----------------
+      {
+        id: 14,
+        sectionId: 5,
+        role: "Çıkarım Anında Öğrenme",
+        title: "14. Test-Time Training (TTT) / Fast Weights & Gradyan İnişi",
+        subtitle: "Sohbet anında yavaş yavaş gradyan inişi yapan modellerle lorLLM'in tek adımlı (amortized) yazıcısının farkı.",
+        context: `<p>İlk mesajımızda Google <em>Titans</em> ve <em>Test-Time Training (TTT)</em> yaklaşımlarından bahsetmiştik. Daha sonra <code>Temp-LoRA</code> gibi yöntemlerin çıkarım anında <em>gradient descent</em> çalıştırdığı için hantal kaldığını, <code>lorLLM</code>'in ise tek geçişte (amortized) matris ürettiğini vurgulamıştık.</p>`,
+        intuition: `<p>Klasik <strong>TTT</strong>, her yeni mesaj geldiğinde küçük bir iç kayıp fonksiyonu ($\mathcal{L}_{\\text{self}}$) kurup üzerinde $K$ adım <strong>gradyan inişi ($-\\eta \\nabla \\mathcal{L}$)</strong> çalıştırır; öğrenme oranı $\\eta$ küçükse yavaş kalır, büyükse patlar.</p>
+                    <p><code>lorLLM</code>'in Memory Writer mimarisi ise eğitim aşamasında "en iyi ağırlık güncellemesinin ne olduğunu" önceden öğrenir (amortized inference) ve sohbet sırasında <strong>tek bir ileri geçişte (forward pass)</strong> doğrudan hedefe iner.</p>`,
+        latex: `\\underbrace{W_t^{(k)} = W_t^{(k-1)} - \\eta \\nabla_{W} \\mathcal{L}_{\\text{self}}(x_t; W_t^{(k-1)})}_{\\text{İteratif TTT Gradyan İnişi (k adım)}} \\quad \\text{vs.} \\quad \\underbrace{\\Delta W_t = \\mathcal{G}_{\\theta}(\\Delta W_{t-1}, x_t)}_{\\text{lorLLM Tek Adımlı Amortized Yazıcı}}`,
+        symbols: [
+          { sym: "\\eta", desc: "Öğrenme oranı (Learning Rate): Gradyan yönünde atılan adım büyüklüğü" },
+          { sym: "\\nabla_W \\mathcal{L}", desc: "Kayıp yüzeyinin ağırlıklara göre eğimi (gradyan vektörü)" },
+          { sym: "\\mathcal{G}_{\\theta}", desc: "Tek geçişte doğrudan optimal matris deltasını üreten Memory Writer ağı" }
+        ],
+        labHint: "Kayıp yüzeyinde η öğrenme oranını değiştirerek iteratif TTT adımlarıyla lorLLM'in doğrudan sıçramasını kıyaslayın"
+      },
+      {
+        id: 15,
+        sectionId: 5,
+        role: "Streaming Eğitim Stratejisi",
+        title: "15. Truncated BPTT (Kesilmiş Zaman İçinde Geri Yayılım)",
+        subtitle: "24 turluk uzun bir sohbeti eğitirken GPU belleğini patlatmadan 'gelecekte ne lazım olacak?' becerisini öğretmek.",
+        context: `<p>Streaming mimarilerde en büyük eğitim tuzağı, 20-30 turluk bir sohbette en sondaki hatayı ilk tura kadar geri yaymaya (Full BPTT) çalışıp tüm ara aktivasyonlarla GPU belleğini çökertmektir. Çözüm olarak <strong>Truncated BPTT</strong> önermiştik.</p>`,
+        intuition: `<p>İleri yönde (Forward Pass) hafıza matrisi $\\Delta W_t$ hiç kesilmeden 1. turdan 24. tura kadar tüm konuşmayı taşır.</p>
+                    <p>Ancak geriye doğru türev alırken (Backward Pass) konuşmayı $\\tau$ turluk (örneğin 4'er turluk) pencerelere böleriz ve pencere sınırlarına <code>stop_gradient / detach</code> duvarı koyarız. Böylece GPU belleği sohbet ne kadar uzarsa uzasın sabit kalır!</p>`,
+        latex: `\\frac{\\partial \\mathcal{L}_t}{\\partial \\theta} \\approx \\sum_{k = t - \\tau + 1}^{t} \\frac{\\partial \\mathcal{L}_t}{\\partial M_t} \\left( \\prod_{j = k + 1}^{t} \\frac{\\partial M_j}{\\partial M_{j-1}} \\right) \\frac{\\partial M_k}{\\partial \\theta}`,
+        symbols: [
+          { sym: "\\tau", desc: "Geri yayılım pencere / parça boyutu (Truncation horizon / chunk size)" },
+          { sym: "\\theta", desc: "Memory Writer'ın eğitilen kalıcı parametreleri" },
+          { sym: "\\prod \\partial M_j / \\partial M_{j-1}", desc: "Zaman adımları boyunca taşan türev zinciri (τ adımda kesilir)" }
+        ],
+        labHint: "24 turluk sohbette τ pencere boyutunu değiştirerek ileri durum akışı ile geri gradyan duvarlarını ve eğitim VRAM'ini inceleyin"
+      },
+      {
+        id: 16,
+        sectionId: 5,
+        role: "Epistemik Farkındalık & İçsel Arama",
+        title: "16. Entropi H(P), KL-Iraksaması (D_KL) & Alt-Sembolik Geri Çağırma Kapısı",
+        subtitle: "Modelin araç çağrısına (JSON) muhtaç kalmadan 'bunu konuşmuştuk ama tam detayı unuttum' hissini nöral olarak yaşaması.",
+        context: `<p>Son ve en vizyoner kararımız: Modelin bilmediğini hissetmesini prompt insafına bırakmayıp LoRA ile kendi ağırlıklarına gömmek!</p>
+                  <p>Tam bağlamlı <strong>Teacher</strong> ile sıkıştırılmış <strong>Student</strong> arasındaki <strong>KL-Iraksaması ($D_{\\text{KL}}$)</strong> yüksekse, model uydurmak yerine <strong>Alt-Sembolik Geri Çağırma Kapısını ($g$)</strong> ateşlemeyi öğrenir.</p>`,
+        intuition: `<ul class="list-disc pl-5 space-y-1.5">
+                      <li><strong>Entropi $H(P)$:</strong> Dağılımın kararsızlığıdır. Teacher metni gördüğü için tek bir cevaptan çok emindir ($H(P_T)$ düşük, sivri tepe). Student ise detayı matriste kaybettiği için kararsızdır ($H(Q_S)$ yüksek, yayvan).</li>
+                      <li><strong>KL-Iraksaması $D_{\\text{KL}}(P_T \\parallel Q_S)$:</strong> Student'ın Teacher'a kıyasla yaşadığı "bilgi kaybı şaşkınlığıdır". Eğitimde bu fark büyüdüğünde modele <em>"Halüsinasyon yapma, $g = \\sigma(w_g^T (Ax) + b_g)$ kapısını açıp pasif arşive göz at!"</em> sinyali verilir.</li>
+                    </ul>`,
+        latex: `D_{\\text{KL}}(P_T \\parallel Q_S) = \\sum_{y} P_T(y) \\log \\frac{P_T(y)}{Q_S(y)}, \\qquad g_{\\text{recall}} = \\sigma\\big(w_g^T (A x) + b_g\\big) \\in (0, 1)`,
+        symbols: [
+          { sym: "P_T(y), Q_S(y)", desc: "Tam bağlamlı Teacher ve matris hafızalı Student olasılık dağılımları" },
+          { sym: "D_{\\text{KL}}", desc: "Kullback-Leibler Iraksaması: İki dağılım arasındaki bilgi farkı (>= 0)" },
+          { sym: "\\sigma(\\cdot)", desc: "Sigmoid fonksiyonu: Çıktıyı 0 ile 1 arasında pürüzsüz bir kapı tetiğine çevirir" },
+          { sym: "g_{\\text{recall}}", desc: "Alt-sembolik geri çağırma kapısı: Eşiği aşarsa pasif arşivden sessiz okuma yapar" }
+        ],
+        labHint: "Teacher kesinliğini ve Student unutma oranını değiştirerek KL-Iraksamasını ve Alt-Sembolik Geri Çağırma Kapısının ateşlenmesini test edin"
+      }
+    ];
+
+    // ============================================================================
+    // 2. APPLICATION STATE & STORAGE
+    // ============================================================================
+    let currentIndex = 0; // 0 to 15
+    let visitedSet = new Set([1]);
+    let activeCleanupFn = null; // Cleanup animation loops/listeners when switching labs
+
+    try {
+      const saved = localStorage.getItem('lorllm_atlas_visited');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) visitedSet = new Set(parsed);
+      }
+    } catch (e) { /* ignore storage errors in sandboxed iframes */ }
+
+    function saveVisited() {
+      try {
+        localStorage.setItem('lorllm_atlas_visited', JSON.stringify([...visitedSet]));
+      } catch (e) {}
+    }
+
+    // ============================================================================
+    // 3. MATH RENDERING HELPER (KaTeX with clean fallback)
+    // ============================================================================
+    function renderLatex(latexStr, element, displayMode = true) {
+      if (window.katex) {
+        try {
+          window.katex.render(latexStr, element, {
+            displayMode,
+            throwOnError: false,
+            strict: false
+          });
+          return;
+        } catch (err) {}
+      }
+      element.innerHTML = `<code class="font-mono text-cyan-300 text-sm">${latexStr}</code>`;
+    }
+
+    function renderInlineMathInElement(container) {
+      // Replace $...$ inline math inside context/intuition HTML safely
+      const html = container.innerHTML;
+      const replaced = html.replace(/\$([^$]+)\$/g, (match, tex) => {
+        if (window.katex) {
+          try {
+            return window.katex.renderToString(tex, { displayMode: false, throwOnError: false });
+          } catch (e) {
+            return `<code class="font-mono text-cyan-300">${tex}</code>`;
+          }
+        }
+        return `<code class="font-mono text-cyan-300">${tex}</code>`;
+      });
+      container.innerHTML = replaced;
+    }
+
+    // ============================================================================
+    // 4. UI RENDERING & NAVIGATION
+    // ============================================================================
+    function updateProgressUI() {
+      const count = visitedSet.size;
+      const pct = (count / TERMS.length) * 100;
+      document.getElementById('progressCountText').textContent = `${count} / ${TERMS.length}`;
+      document.getElementById('progressBarFill').style.width = `${pct}%`;
+    }
+
+    function renderSidebar(filterText = '') {
+      const nav = document.getElementById('sidebarNav');
+      const q = filterText.trim().toLowerCase();
+      nav.innerHTML = '';
+
+      SECTIONS.forEach(sec => {
+        const secTerms = TERMS.filter(t => t.sectionId === sec.id && (
+          !q ||
+          t.title.toLowerCase().includes(q) ||
+          t.subtitle.toLowerCase().includes(q) ||
+          t.role.toLowerCase().includes(q) ||
+          t.latex.toLowerCase().includes(q)
+        ));
+
+        if (secTerms.length === 0) return;
+
+        const secDiv = document.createElement('div');
+        secDiv.innerHTML = `<div class="px-2 mb-2 text-[10px] font-mono font-bold uppercase tracking-wider text-slate-500">${sec.title}</div>`;
+
+        const list = document.createElement('div');
+        list.className = 'space-y-1';
+
+        secTerms.forEach(term => {
+          const idx = TERMS.findIndex(x => x.id === term.id);
+          const isActive = idx === currentIndex;
+          const isRead = visitedSet.has(term.id);
+
+          const btn = document.createElement('button');
+          btn.className = `w-full text-left px-2.5 py-2 rounded-xl text-xs transition flex items-start gap-2.5 group ${
+            isActive
+              ? 'bg-cyan-500/15 text-cyan-200 border border-cyan-500/40 font-semibold shadow-sm'
+              : 'text-slate-400 hover:bg-slate-800/60 hover:text-slate-200 border border-transparent'
+          }`;
+
+          btn.innerHTML = `
+            <span class="mt-0.5 w-4 h-4 rounded-full shrink-0 flex items-center justify-center text-[10px] font-mono ${
+              isActive
+                ? 'bg-cyan-400 text-slate-950 font-bold'
+                : isRead
+                  ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40'
+                  : 'bg-slate-800 text-slate-500'
+            }">${isRead && !isActive ? '✓' : term.id}</span>
+            <span class="leading-snug line-clamp-2">${term.title.replace(/^\d+\.\s*/, '')}</span>
+          `;
+
+          btn.addEventListener('click', () => {
+            goToTerm(idx);
+            closeMobileSidebar();
+          });
+          list.appendChild(btn);
+        });
+
+        secDiv.appendChild(list);
+        nav.appendChild(secDiv);
+      });
+    }
+
+    function renderOverviewModal() {
+      const container = document.getElementById('mapModalContent');
+      container.innerHTML = '';
+      TERMS.forEach((term, idx) => {
+        const isRead = visitedSet.has(term.id);
+        const sec = SECTIONS.find(s => s.id === term.sectionId);
+        const card = document.createElement('button');
+        card.className = `text-left p-3.5 rounded-xl border transition flex flex-col justify-between gap-2 ${
+          idx === currentIndex
+            ? 'bg-cyan-500/15 border-cyan-400/50'
+            : 'bg-obsidian/80 border-slate-800 hover:border-slate-600'
+        }`;
+        card.innerHTML = `
+          <div>
+            <div class="flex items-center justify-between gap-2 mb-1">
+              <span class="text-[10px] font-mono text-cyan-400">${sec.title.split(':')[0]}</span>
+              <span class="text-[10px] font-mono px-2 py-0.5 rounded-full ${
+                isRead ? 'bg-emerald-500/15 text-emerald-300' : 'bg-slate-800 text-slate-400'
+              }">${isRead ? '✓ İncelendi' : 'Bekliyor'}</span>
+            </div>
+            <div class="text-xs sm:text-sm font-bold text-white">${term.title}</div>
+            <p class="text-[11px] text-slate-400 mt-1 line-clamp-2">${term.subtitle}</p>
+          </div>
+        `;
+        card.addEventListener('click', () => {
+          document.getElementById('mapModal').classList.add('hidden');
+          document.getElementById('mapModal').classList.remove('flex');
+          goToTerm(idx);
+        });
+        container.appendChild(card);
+      });
+    }
+
+    function goToTerm(index) {
+      if (index < 0 || index >= TERMS.length) return;
+      if (typeof activeCleanupFn === 'function') {
+        activeCleanupFn();
+        activeCleanupFn = null;
+      }
+
+      currentIndex = index;
+      const term = TERMS[currentIndex];
+      visitedSet.add(term.id);
+      saveVisited();
+
+      const section = SECTIONS.find(s => s.id === term.sectionId);
+
+      // Header & Badges
+      document.getElementById('stepCounterBadge').textContent = `Terim ${currentIndex + 1} / ${TERMS.length}`;
+      document.getElementById('toggleReadCheckbox').checked = visitedSet.has(term.id);
+      document.getElementById('termSectionBadge').textContent = section.title;
+      document.getElementById('termRoleBadge').textContent = term.role;
+      document.getElementById('termTitle').textContent = term.title;
+      document.getElementById('termSubtitle').textContent = term.subtitle;
+
+      // Context & Intuition
+      const ctxEl = document.getElementById('termContext');
+      const intEl = document.getElementById('termIntuition');
+      ctxEl.innerHTML = term.context;
+      intEl.innerHTML = term.intuition;
+      renderInlineMathInElement(ctxEl);
+      renderInlineMathInElement(intEl);
+
+      // Formula
+      const formulaBox = document.getElementById('termFormulaBox');
+      renderLatex(term.latex, formulaBox, true);
+
+      // Symbols Breakdown
+      const symGrid = document.getElementById('termSymbolsGrid');
+      symGrid.innerHTML = '';
+      term.symbols.forEach(item => {
+        const div = document.createElement('div');
+        div.className = 'bg-obsidian/70 border border-slate-800/90 rounded-xl p-3 flex items-start gap-3';
+        const symSpan = document.createElement('div');
+        symSpan.className = 'px-2 py-1 rounded-lg bg-cyan-500/10 border border-cyan-500/25 text-cyan-300 text-xs font-mono shrink-0';
+        renderLatex(item.sym, symSpan, false);
+        const descP = document.createElement('p');
+        descP.className = 'text-xs text-slate-300 leading-snug';
+        descP.textContent = item.desc;
+        div.appendChild(symSpan);
+        div.appendChild(descP);
+        symGrid.appendChild(div);
+      });
+
+      // Lab Hint & Mount Lab
+      document.getElementById('labSubtitleBadge').textContent = term.labHint;
+      const labContainer = document.getElementById('interactiveLabContainer');
+      labContainer.innerHTML = '';
+      mountInteractiveLab(term.id, labContainer);
+
+      // Prev / Next buttons state
+      const prevDisabled = currentIndex === 0;
+      const nextDisabled = currentIndex === TERMS.length - 1;
+      document.getElementById('prevBtnTop').disabled = prevDisabled;
+      document.getElementById('prevBtnBottom').disabled = prevDisabled;
+      document.getElementById('nextBtnTop').disabled = nextDisabled;
+      document.getElementById('nextBtnBottom').disabled = nextDisabled;
+
+      document.getElementById('prevTermLabel').textContent = !prevDisabled
+        ? `Önceki: Terim ${currentIndex}`
+        : 'İlk Terimdesiniz';
+      document.getElementById('nextTermLabel').textContent = !nextDisabled
+        ? `Sonraki: Terim ${currentIndex + 2}`
+        : 'Atlas Tamamlandı!';
+
+      updateProgressUI();
+      renderSidebar(document.getElementById('searchInput').value);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    // ============================================================================
+    // 5. ALL 16 INTERACTIVE LABORATORIES (PURE VANILLA JS + CANVAS / SVG)
+    // ============================================================================
+    function mountInteractiveLab(termId, container) {
+      switch (termId) {
+        case 1: return lab1Complexity(container);
+        case 2: return lab2SoftmaxPoisoning(container);
+        case 3: return lab3GqaSwiglu(container);
+        case 4: return lab4ActivationVsWeight(container);
+        case 5: return lab5LowRankLora(container);
+        case 6: return lab6InnerProductEquiv(container);
+        case 7: return lab7AssociativeHebbian(container);
+        case 8: return lab8OrthogonalityCanvas(container);
+        case 9: return lab9GramWhitening(container);
+        case 10: return lab10PseudoInverse(container);
+        case 11: return lab11HouseholderErase(container);
+        case 12: return lab12GatedDeltaRLS(container);
+        case 13: return lab13ShannonDecay(container);
+        case 14: return lab14TTTvsAmortized(container);
+        case 15: return lab15TruncatedBPTT(container);
+        case 16: return lab16KLRecallGate(container);
+      }
+    }
+
+    // ----------------------------------------------------------------------------
+    // LAB 1: O(N^2) & KV-Cache vs O(1) Dynamic LoRA Memory
+    // ----------------------------------------------------------------------------
+    function lab1Complexity(container) {
+      const stepsN = [512, 2048, 8192, 32768, 131072, 524288, 1000000];
+      container.innerHTML = `
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4 bg-obsidian/80 p-4 rounded-xl border border-slate-800">
+          <div>
+            <div class="flex justify-between text-xs font-mono mb-1.5">
+              <span class="text-slate-300">Sohbet Uzunluğu (N Token):</span>
+              <span id="l1_nVal" class="text-cyan-300 font-bold">131,072 token</span>
+            </div>
+            <input id="l1_nSlider" type="range" min="0" max="6" value="4" class="w-full" />
+            <div class="flex justify-between text-[10px] font-mono text-slate-500 mt-1">
+              <span>512</span><span>8K</span><span>131K</span><span>1M</span>
+            </div>
+          </div>
+          <div>
+            <div class="flex justify-between text-xs font-mono mb-1.5">
+              <span class="text-slate-300">lorLLM Dynamic LoRA Rank (r):</span>
+              <span id="l1_rVal" class="text-emerald-300 font-bold">r = 32</span>
+            </div>
+            <input id="l1_rSlider" type="range" min="8" max="128" step="8" value="32" class="w-full" />
+            <div class="flex justify-between text-[10px] font-mono text-slate-500 mt-1">
+              <span>r=8</span><span>r=32</span><span>r=64</span><span>r=128</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div class="bg-obsidian p-4 rounded-xl border border-rose-500/30">
+            <div class="text-[11px] font-mono text-slate-400">Standart KV-Cache VRAM</div>
+            <div id="l1_kvMem" class="text-xl font-mono font-bold text-rose-400 mt-1">-- GB</div>
+            <div class="text-[11px] text-slate-500 mt-0.5">Qwen-7B ölçeği (FP16, O(N))</div>
+          </div>
+          <div class="bg-obsidian p-4 rounded-xl border border-emerald-500/30">
+            <div class="text-[11px] font-mono text-slate-400">lorLLM DCM Matris Boyutu</div>
+            <div id="l1_dcmMem" class="text-xl font-mono font-bold text-emerald-400 mt-1">-- MB</div>
+            <div class="text-[11px] text-slate-500 mt-0.5">Sabit O(1) — N'den bağımsız!</div>
+          </div>
+          <div class="bg-obsidian p-4 rounded-xl border border-cyan-500/30">
+            <div class="text-[11px] font-mono text-slate-400">Bellek Tasarruf Çarpanı</div>
+            <div id="l1_ratio" class="text-xl font-mono font-bold text-cyan-300 mt-1">--x</div>
+            <div class="text-[11px] text-slate-500 mt-0.5">Tam Dikkat FLOPs: <span id="l1_flops" class="text-amber-300"></span></div>
+          </div>
+        </div>
+
+        <div class="bg-obsidian border border-slate-800 rounded-xl p-3">
+          <canvas id="l1_canvas" class="w-full h-56 block"></canvas>
+        </div>
+      `;
+
+      const nSlider = container.querySelector('#l1_nSlider');
+      const rSlider = container.querySelector('#l1_rSlider');
+      const canvas = container.querySelector('#l1_canvas');
+
+      function update() {
+        const idx = parseInt(nSlider.value, 10);
+        const N = stepsN[idx];
+        const r = parseInt(rSlider.value, 10);
+
+        // Realistic 28-layer d=3584 GQA model estimate vs DCM adapter across layers
+        const kvBytes = N * 28 * 2 * 4 * 128 * 2; // 28 layers, K+V, 4 KV heads, head_dim 128, 2 bytes FP16
+        const kvMB = kvBytes / (1024 * 1024);
+        const dcmBytes = 28 * 2 * (3584 * r + r * 3584) * 2; // 2 target modules per layer, B+A in FP16
+        const dcmMB = dcmBytes / (1024 * 1024);
+
+        container.querySelector('#l1_nVal').textContent = N.toLocaleString('tr-TR') + ' token';
+        container.querySelector('#l1_rVal').textContent = `r = ${r}`;
+        container.querySelector('#l1_kvMem').textContent = kvMB >= 1024 ? `${(kvMB / 1024).toFixed(2)} GB` : `${kvMB.toFixed(1)} MB`;
+        container.querySelector('#l1_dcmMem').textContent = `${dcmMB.toFixed(1)} MB`;
+        container.querySelector('#l1_ratio').textContent = `${Math.max(1, (kvMB / dcmMB)).toFixed(1)}x daha küçük`;
+
+        const tflops = (N * N * 3584 * 2) / 1e12;
+        container.querySelector('#l1_flops').textContent = tflops >= 1000 ? `${(tflops/1000).toFixed(1)} PFLOP` : `${tflops.toFixed(2)} TFLOP`;
+
+        // Draw scaling curve
+        const dpr = window.devicePixelRatio || 1;
+        const rect = canvas.getBoundingClientRect();
+        canvas.width = rect.width * dpr;
+        canvas.height = rect.height * dpr;
+        const ctx = canvas.getContext('2d');
+        ctx.scale(dpr, dpr);
+        const W = rect.width, H = rect.height;
+        ctx.clearRect(0, 0, W, H);
+
+        const padL = 55, padR = 25, padT = 20, padB = 34;
+        const plotW = W - padL - padR, plotH = H - padT - padB;
+
+        // Axes
+        ctx.strokeStyle = '#334155';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(padL, padT);
+        ctx.lineTo(padL, H - padB);
+        ctx.lineTo(W - padR, H - padB);
+        ctx.stroke();
+
+        const maxMB = (1000000 * 28 * 2 * 4 * 128 * 2) / (1024 * 1024);
+
+        // KV-Cache Curve (Red/Rose)
+        ctx.strokeStyle = '#fb7185';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        stepsN.forEach((stepVal, i) => {
+          const x = padL + (i / (stepsN.length - 1)) * plotW;
+          const mb = (stepVal * 28 * 2 * 4 * 128 * 2) / (1024 * 1024);
+          const y = (H - padB) - Math.pow(mb / maxMB, 0.45) * plotH; // non-linear visual scale for clarity
+          if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        });
+        ctx.stroke();
+
+        // DCM Constant O(1) Line (Emerald)
+        const dcmY = (H - padB) - Math.pow(dcmMB / maxMB, 0.45) * plotH;
+        ctx.strokeStyle = '#34d399';
+        ctx.lineWidth = 2.5;
+        ctx.setLineDash([6, 4]);
+        ctx.beginPath();
+        ctx.moveTo(padL, dcmY);
+        ctx.lineTo(W - padR, dcmY);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Selected N marker
+        const curX = padL + (idx / (stepsN.length - 1)) * plotW;
+        const curKvY = (H - padB) - Math.pow(kvMB / maxMB, 0.45) * plotH;
+        ctx.fillStyle = '#fb7185';
+        ctx.beginPath(); ctx.arc(curX, curKvY, 5, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#34d399';
+        ctx.beginPath(); ctx.arc(curX, dcmY, 5, 0, Math.PI * 2); ctx.fill();
+
+        // Labels
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = '11px JetBrains Mono';
+        stepsN.forEach((s, i) => {
+          const x = padL + (i / (stepsN.length - 1)) * plotW;
+          const lbl = s >= 1000000 ? '1M' : s >= 1000 ? Math.round(s/1024) + 'K' : s;
+          ctx.fillText(lbl, x - 12, H - 12);
+        });
+        ctx.fillStyle = '#fb7185';
+        ctx.fillText('KV-Cache O(N) Şişmesi', padL + 12, padT + 14);
+        ctx.fillStyle = '#34d399';
+        ctx.fillText(`lorLLM Dynamic LoRA O(1) Sabit (${dcmMB.toFixed(1)} MB)`, padL + 12, Math.max(padT + 30, dcmY - 8));
+      }
+
+      nSlider.addEventListener('input', update);
+      rSlider.addEventListener('input', update);
+      window.addEventListener('resize', update);
+      activeCleanupFn = () => window.removeEventListener('resize', update);
+      setTimeout(update, 20);
+    }
+
+    // ----------------------------------------------------------------------------
+    // LAB 2: Softmax Attention Dilution & Context Poisoning
+    // ----------------------------------------------------------------------------
+    function lab2SoftmaxPoisoning(container) {
+      const items = [
+        { id: 'target', label: 'Güncel Karar: Port = 9090 (Hedef)', logit: 4.2, active: true, locked: true, type: 'good' },
+        { id: 'oldport', label: 'Eski İptal Edilen Karar: Port = 8080 (Çeldirici)', logit: 3.9, active: true, locked: false, type: 'poison' },
+        { id: 'errlog', label: '50 Satır Eski Veritabanı Stack-Trace Çöplüğü', logit: 3.1, active: false, locked: false, type: 'poison' },
+        { id: 'table', label: 'Vazgeçilen Eski Şema Taslağı (800 token)', logit: 2.8, active: false, locked: false, type: 'poison' },
+        { id: 'chitchat', label: 'İlk Mesaj: "Selam nasılsın, başlayalım mı?"', logit: 1.6, active: true, locked: false, type: 'noise' }
+      ];
+
+      container.innerHTML = `
+        <div class="flex flex-wrap items-center justify-between gap-3 bg-obsidian/80 p-4 rounded-xl border border-slate-800">
+          <div class="text-xs text-slate-300">
+            Sorgu <code class="text-cyan-300 font-mono">q = "Sunucuyu hangi porttan ayağa kaldıralım?"</code>
+          </div>
+          <div class="flex gap-2">
+            <button id="l2_poisonAllBtn" class="px-3 py-1.5 rounded-lg text-xs font-medium bg-rose-500/20 text-rose-300 border border-rose-500/40 hover:bg-rose-500/30 transition">
+              1M Tam Bağlam (Hepsini Tut)
+            </button>
+            <button id="l2_cleanBtn" class="px-3 py-1.5 rounded-lg text-xs font-medium bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/30 transition">
+              lorLLM Aktif Unutma (Eskiyi Sil)
+            </button>
+          </div>
+        </div>
+
+        <div id="l2_list" class="space-y-2.5"></div>
+
+        <div id="l2_verdict" class="p-4 rounded-xl border text-xs sm:text-sm font-medium"></div>
+      `;
+
+      const listEl = container.querySelector('#l2_list');
+      const verdictEl = container.querySelector('#l2_verdict');
+
+      function render() {
+        const activeItems = items.filter(x => x.active);
+        const maxLogit = Math.max(...activeItems.map(x => x.logit));
+        const exps = activeItems.map(x => Math.exp(x.logit - maxLogit));
+        const sumExp = exps.reduce((a, b) => a + b, 0);
+
+        listEl.innerHTML = '';
+        items.forEach(item => {
+          const idx = activeItems.indexOf(item);
+          const prob = idx >= 0 ? (exps[idx] / sumExp) * 100 : 0;
+
+          const row = document.createElement('div');
+          row.className = `p-3 rounded-xl border transition ${
+            item.active ? 'bg-obsidian border-slate-700' : 'bg-obsidian/40 border-slate-800/60 opacity-50'
+          }`;
+
+          const barColor = item.type === 'good'
+            ? 'bg-emerald-400'
+            : item.type === 'poison' ? 'bg-rose-500' : 'bg-amber-400';
+
+          row.innerHTML = `
+            <div class="flex items-center justify-between gap-3 mb-2">
+              <label class="flex items-center gap-2.5 text-xs sm:text-sm text-slate-200 cursor-pointer">
+                <input type="checkbox" ${item.active ? 'checked' : ''} ${item.locked ? 'disabled' : ''} class="w-4 h-4 accent-cyan-400" />
+                <span>${item.label}</span>
+              </label>
+              <span class="font-mono text-xs font-bold ${item.type === 'good' ? 'text-emerald-300' : 'text-rose-300'}">
+                α = %${prob.toFixed(1)}
+              </span>
+            </div>
+            <div class="w-full h-2 bg-slate-800 rounded-full overflow-hidden">
+              <div class="${barColor} h-full transition-all duration-300" style="width: ${prob}%"></div>
+            </div>
+          `;
+
+          if (!item.locked) {
+            row.querySelector('input').addEventListener('change', (e) => {
+              item.active = e.target.checked;
+              render();
+            });
+          }
+          listEl.appendChild(row);
+        });
+
+        const targetIdx = activeItems.findIndex(x => x.id === 'target');
+        const targetProb = (exps[targetIdx] / sumExp) * 100;
+
+        if (targetProb < 55) {
+          verdictEl.className = 'p-4 rounded-xl border border-rose-500/40 bg-rose-500/10 text-rose-200 text-xs sm:text-sm';
+          verdictEl.innerHTML = `⚠️ <strong>Bağlam Zehirlenmesi!</strong> Güncel hedefe kalan dikkat ağırlığı sadece <strong>%${targetProb.toFixed(1)}</strong>. Eski "Port 8080" ve geçmiş loglar Softmax paydasını şişirip olasılık kütlesinin <strong>%${(100 - targetProb).toFixed(1)}</strong>'ini çaldı!`;
+        } else {
+          verdictEl.className = 'p-4 rounded-xl border border-emerald-500/40 bg-emerald-500/10 text-emerald-200 text-xs sm:text-sm';
+          verdictEl.innerHTML = `✅ <strong>Keskin Odaklanma!</strong> Geçersiz geçmiş unutulduğu için Softmax dikkat kütlesinin <strong>%${targetProb.toFixed(1)}</strong>'i doğrudan güncel karar olan <strong>Port 9090</strong>'a kilitlendi.`;
+        }
+      }
+
+      container.querySelector('#l2_poisonAllBtn').addEventListener('click', () => {
+        items.forEach(x => x.active = true);
+        render();
+      });
+      container.querySelector('#l2_cleanBtn').addEventListener('click', () => {
+        items.forEach(x => { if (!x.locked) x.active = false; });
+        render();
+      });
+
+      render();
+    }
+
+    // ----------------------------------------------------------------------------
+    // LAB 3: GQA Head Grouping & SwiGLU Activation Curve
+    // ----------------------------------------------------------------------------
+    function lab3GqaSwiglu(container) {
+      const kvOptions = [1, 2, 4, 8, 16];
+      container.innerHTML = `
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          <!-- GQA Visualizer -->
+          <div class="bg-obsidian p-4 rounded-xl border border-slate-800 space-y-3">
+            <div class="flex items-center justify-between text-xs font-mono">
+              <span class="text-cyan-300 font-semibold">GQA Kafa Paylaşımı (16 Query Kafası)</span>
+              <span id="l3_modeLabel" class="px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300">GQA (4 KV)</span>
+            </div>
+            <input id="l3_kvSlider" type="range" min="0" max="4" value="2" class="w-full" />
+            <div class="text-[11px] text-slate-400 flex justify-between font-mono">
+              <span>MQA (1 KV)</span><span>GQA (2)</span><span>GQA (4)</span><span>GQA (8)</span><span>MHA (16 KV)</span>
+            </div>
+            <div id="l3_headsSvg" class="pt-2"></div>
+            <p id="l3_kvSaving" class="text-xs text-emerald-300 font-mono"></p>
+          </div>
+
+          <!-- SwiGLU Plot -->
+          <div class="bg-obsidian p-4 rounded-xl border border-slate-800 space-y-3">
+            <div class="flex items-center justify-between text-xs font-mono">
+              <span class="text-violet-300 font-semibold">Swish / SwiGLU vs ReLU Eğrisi</span>
+              <span id="l3_betaVal" class="text-amber-300">β = 1.0</span>
+            </div>
+            <input id="l3_betaSlider" type="range" min="0.4" max="3.0" step="0.2" value="1.0" class="w-full" />
+            <canvas id="l3_actCanvas" class="w-full h-40 block"></canvas>
+            <div class="flex gap-4 text-[11px] font-mono justify-center">
+              <span class="text-slate-400">── ReLU(z)</span>
+              <span class="text-cyan-300">── Swish_β(z) = z·σ(βz)</span>
+            </div>
+          </div>
+        </div>
+      `;
+
+      const kvSlider = container.querySelector('#l3_kvSlider');
+      const betaSlider = container.querySelector('#l3_betaSlider');
+      const headsSvg = container.querySelector('#l3_headsSvg');
+      const canvas = container.querySelector('#l3_actCanvas');
+
+      function drawGQA() {
+        const kvCount = kvOptions[parseInt(kvSlider.value, 10)];
+        const groupSize = 16 / kvCount;
+        const mode = kvCount === 1 ? 'MQA (1 KV)' : kvCount === 16 ? 'MHA (16 KV)' : `GQA (${kvCount} KV)`;
+        container.querySelector('#l3_modeLabel').textContent = mode;
+        container.querySelector('#l3_kvSaving').textContent = `KV Projeksiyon Boyutu: MHA'ya göre %${((1 - kvCount/16)*100).toFixed(0)} daha kompakt`;
+
+        let svg = `<svg viewBox="0 0 360 110" class="w-full h-28">`;
+        // Query heads top row (16)
+        for (let q = 0; q < 16; q++) {
+          const qx = 14 + q * 22;
+          const kvIdx = Math.floor(q / groupSize);
+          const kvx = (360 / (kvCount + 1)) * (kvIdx + 1);
+          svg += `<line x1="${qx}" y1="26" x2="${kvx}" y2="82" stroke="rgba(34,211,238,0.38)" stroke-width="1.2"/>`;
+          svg += `<circle cx="${qx}" cy="20" r="7" fill="#0e7490" stroke="#22d3ee" stroke-width="1.2"/>`;
+        }
+        for (let k = 0; k < kvCount; k++) {
+          const kvx = (360 / (kvCount + 1)) * (k + 1);
+          svg += `<rect x="${kvx - 12}" y="80" width="24" height="18" rx="4" fill="#065f46" stroke="#34d399" stroke-width="1.5"/>`;
+        }
+        svg += `<text x="6" y="10" fill="#94a3b8" font-size="9" font-family="JetBrains Mono">16 Query Kafası</text>`;
+        svg += `<text x="6" y="107" fill="#34d399" font-size="9" font-family="JetBrains Mono">${kvCount} Paylaşılan KV Grubu</text>`;
+        svg += `</svg>`;
+        headsSvg.innerHTML = svg;
+      }
+
+      function drawCurves() {
+        const beta = parseFloat(betaSlider.value);
+        container.querySelector('#l3_betaVal').textContent = `β = ${beta.toFixed(1)}`;
+
+        const dpr = window.devicePixelRatio || 1;
+        const rect = canvas.getBoundingClientRect();
+        canvas.width = rect.width * dpr;
+        canvas.height = rect.height * dpr;
+        const ctx = canvas.getContext('2d');
+        ctx.scale(dpr, dpr);
+        const W = rect.width, H = rect.height;
+        ctx.clearRect(0, 0, W, H);
+
+        const cx = W / 2, cy = H * 0.72, scaleX = W / 8, scaleY = H / 4.2;
+
+        // Axes
+        ctx.strokeStyle = '#334155';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(0, cy); ctx.lineTo(W, cy);
+        ctx.moveTo(cx, 0); ctx.lineTo(cx, H);
+        ctx.stroke();
+
+        // ReLU
+        ctx.strokeStyle = '#64748b';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        for (let px = 0; px <= W; px += 2) {
+          const z = (px - cx) / scaleX;
+          const y = Math.max(0, z);
+          const py = cy - y * scaleY;
+          if (px === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+        }
+        ctx.stroke();
+
+        // Swish
+        ctx.strokeStyle = '#22d3ee';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        for (let px = 0; px <= W; px += 2) {
+          const z = (px - cx) / scaleX;
+          const swish = z / (1 + Math.exp(-beta * z));
+          const py = cy - swish * scaleY;
+          if (px === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+        }
+        ctx.stroke();
+      }
+
+      kvSlider.addEventListener('input', drawGQA);
+      betaSlider.addEventListener('input', drawCurves);
+      drawGQA();
+      setTimeout(drawCurves, 20);
+    }
+
+    // ----------------------------------------------------------------------------
+    // LAB 4: Activation Space vs Parameter (Weight) Space
+    // ----------------------------------------------------------------------------
+    function lab4ActivationVsWeight(container) {
+      let mode = 'weight'; // 'activation' | 'weight'
+      container.innerHTML = `
+        <div class="flex flex-wrap gap-2 justify-center">
+          <button id="l4_btnAct" class="px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold border transition">
+            1. Aktivasyon Uzayı (KV-Cache / Soft-Token Sıkıştırma)
+          </button>
+          <button id="l4_btnWeight" class="px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold border transition">
+            2. Parametre Uzayı (lorLLM Dynamic LoRA: W + ΔW)
+          </button>
+        </div>
+        <div id="l4_diagram" class="bg-obsidian border border-slate-800 rounded-xl p-5"></div>
+      `;
+
+      const btnAct = container.querySelector('#l4_btnAct');
+      const btnWeight = container.querySelector('#l4_btnWeight');
+      const diag = container.querySelector('#l4_diagram');
+
+      function render() {
+        if (mode === 'activation') {
+          btnAct.className = 'px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-amber-500/20 text-amber-200 border-amber-400/50';
+          btnWeight.className = 'px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-slate-800/70 text-slate-400 border-slate-700';
+          diag.innerHTML = `
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-4 items-center text-center">
+              <div class="p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 space-y-1.5">
+                <div class="text-xs font-mono text-amber-300 font-bold">GİRDİ DİZİSİ (ŞİŞMİŞ)</div>
+                <div class="text-xs text-slate-300 font-mono">[x₁, x₂, ..., x₅₀₀₀ ; <span class="text-cyan-300">x_yeni</span>]</div>
+                <div class="text-[11px] text-slate-400">Geçmiş hala girdi koridorunda bekliyor</div>
+              </div>
+              <div class="p-4 rounded-xl bg-slate-800/80 border border-slate-700 space-y-1.5">
+                <div class="text-xs font-mono text-slate-300 font-bold">DONMUŞ AĞIRLIKLAR (W)</div>
+                <div class="text-xs text-slate-400">Nöronlar geçmişten habersiz; her turda tüm diziye Softmax Attention bakıyor</div>
+              </div>
+              <div class="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 space-y-1.5">
+                <div class="text-xs font-mono text-rose-300 font-bold">MALİYET SONUCU</div>
+                <div class="text-xs text-slate-300">KV-Cache aktif, dikkat dağılımı kalabalık</div>
+              </div>
+            </div>
+          `;
+        } else {
+          btnWeight.className = 'px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-emerald-500/20 text-emerald-200 border-emerald-400/50';
+          btnAct.className = 'px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-slate-800/70 text-slate-400 border-slate-700';
+          diag.innerHTML = `
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-4 items-center text-center">
+              <div class="p-4 rounded-xl bg-cyan-500/10 border border-cyan-500/30 space-y-1.5">
+                <div class="text-xs font-mono text-cyan-300 font-bold">GİRDİ DİZİSİ (TERTEMİZ)</div>
+                <div class="text-xs text-white font-mono">[ <span class="text-cyan-300">x_yeni</span> ]</div>
+                <div class="text-[11px] text-slate-400">Geçmiş metin KV-Cache'den tamamen silindi!</div>
+              </div>
+              <div class="p-4 rounded-xl bg-emerald-500/15 border border-emerald-400/40 space-y-1.5">
+                <div class="text-xs font-mono text-emerald-300 font-bold">CANLI AĞIRLIK (W + B·A)</div>
+                <div class="text-xs text-slate-200">Geçmiş artık <code class="text-emerald-300">ΔW = BA</code> sinapslarına dönüştü; x_yeni doğrudan bükülmüş katmandan geçiyor</div>
+              </div>
+              <div class="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/30 space-y-1.5">
+                <div class="text-xs font-mono text-emerald-300 font-bold">MALİYET SONUCU</div>
+                <div class="text-xs text-slate-300">Sıfır geçmiş KV-Cache, refleks hızında çıkarım</div>
+              </div>
+            </div>
+          `;
+        }
+      }
+
+      btnAct.addEventListener('click', () => { mode = 'activation'; render(); });
+      btnWeight.addEventListener('click', () => { mode = 'weight'; render(); });
+      render();
+    }
+
+    // ----------------------------------------------------------------------------
+    // LAB 5: Low-Rank Decomposition (ΔW = B * A)
+    // ----------------------------------------------------------------------------
+    function lab5LowRankLora(container) {
+      container.innerHTML = `
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4 bg-obsidian/80 p-4 rounded-xl border border-slate-800">
+          <div>
+            <div class="flex justify-between text-xs font-mono mb-1">
+              <span>Katman Boyutu (d × d):</span>
+              <span id="l5_dVal" class="text-cyan-300 font-bold">2048 × 2048</span>
+            </div>
+            <input id="l5_dSlider" type="range" min="512" max="4096" step="512" value="2048" class="w-full" />
+          </div>
+          <div>
+            <div class="flex justify-between text-xs font-mono mb-1">
+              <span>Dynamic LoRA Rank (r):</span>
+              <span id="l5_rVal" class="text-emerald-300 font-bold">r = 16</span>
+            </div>
+            <input id="l5_rSlider" type="range" min="4" max="128" step="4" value="16" class="w-full" />
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-center">
+          <div class="bg-obsidian p-3.5 rounded-xl border border-slate-800">
+            <div class="text-[11px] font-mono text-slate-400">Tam Matris (d²)</div>
+            <div id="l5_fullParams" class="text-lg font-mono font-bold text-slate-200 mt-1"></div>
+          </div>
+          <div class="bg-obsidian p-3.5 rounded-xl border border-emerald-500/30">
+            <div class="text-[11px] font-mono text-slate-400">LoRA B + A (2·d·r)</div>
+            <div id="l5_loraParams" class="text-lg font-mono font-bold text-emerald-400 mt-1"></div>
+          </div>
+          <div class="bg-obsidian p-3.5 rounded-xl border border-cyan-500/30">
+            <div class="text-[11px] font-mono text-slate-400">Parametre Tasarrufu</div>
+            <div id="l5_saving" class="text-lg font-mono font-bold text-cyan-300 mt-1"></div>
+          </div>
+        </div>
+
+        <div id="l5_visual" class="bg-obsidian border border-slate-800 rounded-xl p-5 flex flex-wrap items-center justify-center gap-6"></div>
+      `;
+
+      const dSlider = container.querySelector('#l5_dSlider');
+      const rSlider = container.querySelector('#l5_rSlider');
+
+      function update() {
+        const d = parseInt(dSlider.value, 10);
+        const r = parseInt(rSlider.value, 10);
+        const fullP = d * d;
+        const loraP = 2 * d * r;
+        const saving = (1 - loraP / fullP) * 100;
+
+        container.querySelector('#l5_dVal').textContent = `${d} × ${d}`;
+        container.querySelector('#l5_rVal').textContent = `r = ${r}`;
+        container.querySelector('#l5_fullParams').textContent = `${(fullP / 1e6).toFixed(2)}M (${(fullP*2/1048576).toFixed(1)} MB)`;
+        container.querySelector('#l5_loraParams').textContent = `${(loraP / 1e3).toFixed(1)}K (${(loraP*2/1048576).toFixed(2)} MB)`;
+        container.querySelector('#l5_saving').textContent = `%${saving.toFixed(2)} Küçülme`;
+
+        const boxSize = Math.round(70 + (d / 4096) * 50);
+        const stripThick = Math.max(6, Math.round((r / 128) * 34));
+
+        container.querySelector('#l5_visual').innerHTML = `
+          <div class="flex flex-col items-center gap-2">
+            <div style="width:${boxSize}px;height:${boxSize}px" class="rounded-lg bg-slate-800/80 border-2 border-slate-600 flex items-center justify-center font-mono text-xs text-slate-300">
+              ΔW (${d}×${d})
+            </div>
+            <span class="text-[11px] font-mono text-slate-400">Üretilen Etki</span>
+          </div>
+          <span class="text-2xl font-mono text-cyan-400">=</span>
+          <div class="flex flex-col items-center gap-2">
+            <div style="width:${stripThick}px;height:${boxSize}px" class="rounded bg-emerald-500/30 border-2 border-emerald-400"></div>
+            <span class="text-[11px] font-mono text-emerald-300">B (${d}×${r})</span>
+          </div>
+          <span class="text-xl font-mono text-slate-400">×</span>
+          <div class="flex flex-col items-center gap-2">
+            <div style="width:${boxSize}px;height:${stripThick}px" class="rounded bg-cyan-500/30 border-2 border-cyan-400"></div>
+            <span class="text-[11px] font-mono text-cyan-300">A (${r}×${d})</span>
+          </div>
+        `;
+      }
+
+      dSlider.addEventListener('input', update);
+      rSlider.addEventListener('input', update);
+      update();
+    }
+
+    // ----------------------------------------------------------------------------
+    // LAB 6: Inner Product & Linear Attention Equivalence ΔWx = B(Ax)
+    // ----------------------------------------------------------------------------
+    function lab6InnerProductEquiv(container) {
+      const presets = [
+        { name: 'Sorgu: "Veritabanı neydi?"', x: [0.95, 0.10, 0.05] },
+        { name: 'Sorgu: "Port numarası kaç?"', x: [0.05, 0.98, 0.10] },
+        { name: 'Sorgu: "Hedef mimari ne?"', x: [0.10, 0.05, 0.96] }
+      ];
+      // 3 orthogonal-ish slots in A (3x3) and B (3x3)
+      const A = [
+        [1.0, 0.0, 0.0], // Slot 1 key: DB
+        [0.0, 1.0, 0.0], // Slot 2 key: Port
+        [0.0, 0.0, 1.0]  // Slot 3 key: Hedef
+      ];
+      const slotNames = ['Yuva 1 (DB=Postgres)', 'Yuva 2 (Port=9090)', 'Yuva 3 (Hedef=Streaming)'];
+      const B_vals = [
+        [0.85, 0.10, -0.20],
+        [-0.10, 0.92, 0.15],
+        [0.20, -0.05, 0.88]
+      ];
+
+      let curX = [...presets[0].x];
+
+      container.innerHTML = `
+        <div class="flex flex-wrap gap-2">
+          ${presets.map((p, i) => `
+            <button data-idx="${i}" class="l6_preset px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-cyan-200 border border-slate-700 transition">
+              ${p.name}
+            </button>
+          `).join('')}
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div class="bg-obsidian p-4 rounded-xl border border-slate-800 space-y-2">
+            <div class="text-xs font-mono text-cyan-300 font-bold">ADIM 0: Girdi Vektörü x</div>
+            <div id="l6_xSliders" class="space-y-2"></div>
+          </div>
+
+          <div class="bg-obsidian p-4 rounded-xl border border-amber-500/30 space-y-2">
+            <div class="text-xs font-mono text-amber-300 font-bold">ADIM 1: z = A·x (İç Çarpım Rezonansı)</div>
+            <div id="l6_zBars" class="space-y-2.5 pt-1"></div>
+          </div>
+
+          <div class="bg-obsidian p-4 rounded-xl border border-emerald-500/30 space-y-2">
+            <div class="text-xs font-mono text-emerald-300 font-bold">ADIM 2: y = B·z (Değer Enjeksiyonu)</div>
+            <div id="l6_yOut" class="space-y-2 pt-1 font-mono text-xs"></div>
+          </div>
+        </div>
+      `;
+
+      const slidersDiv = container.querySelector('#l6_xSliders');
+
+      function buildSliders() {
+        slidersDiv.innerHTML = '';
+        curX.forEach((val, i) => {
+          const wrap = document.createElement('div');
+          wrap.innerHTML = `
+            <div class="flex justify-between text-[11px] font-mono text-slate-400">
+              <span>x[${i+1}] bileşeni</span><span id="l6_xv${i}" class="text-cyan-300">${val.toFixed(2)}</span>
+            </div>
+            <input type="range" min="0" max="1" step="0.05" value="${val}" class="w-full" />
+          `;
+          wrap.querySelector('input').addEventListener('input', (e) => {
+            curX[i] = parseFloat(e.target.value);
+            updateCalc();
+          });
+          slidersDiv.appendChild(wrap);
+        });
+      }
+
+      function updateCalc() {
+        curX.forEach((v, i) => {
+          const el = container.querySelector(`#l6_xv${i}`);
+          if (el) el.textContent = v.toFixed(2);
+        });
+
+        // z = A x
+        const z = A.map(row => row.reduce((acc, aij, j) => acc + aij * curX[j], 0));
+        const zBars = container.querySelector('#l6_zBars');
+        zBars.innerHTML = z.map((zi, i) => `
+          <div>
+            <div class="flex justify-between text-[11px] font-mono">
+              <span class="text-slate-300">${slotNames[i]}</span>
+              <span class="text-amber-300 font-bold">z_${i+1} = ${zi.toFixed(2)}</span>
+            </div>
+            <div class="w-full h-2 bg-slate-800 rounded-full overflow-hidden mt-1">
+              <div class="h-full bg-amber-400 transition-all" style="width:${Math.min(100, Math.abs(zi)*100)}%"></div>
+            </div>
+          </div>
+        `).join('');
+
+        // y = sum z_i * b_i
+        const y = [0, 1, 2].map(rowIdx =>
+          z.reduce((acc, zi, slotIdx) => acc + zi * B_vals[slotIdx][rowIdx], 0)
+        );
+        const maxSlot = z.indexOf(Math.max(...z));
+        container.querySelector('#l6_yOut').innerHTML = `
+          <div class="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-200">
+            Baskın Okunan Anı:<br/><strong>${slotNames[maxSlot]}</strong>
+          </div>
+          <div class="text-slate-400 pt-1">Residual Stream'e eklenen ΔWx vektörü:</div>
+          <div class="text-emerald-300 font-bold">[ ${y.map(n => n.toFixed(2)).join(', ')} ]</div>
+        `;
+      }
+
+      container.querySelectorAll('.l6_preset').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const idx = parseInt(btn.dataset.idx, 10);
+          curX = [...presets[idx].x];
+          buildSliders();
+          updateCalc();
+        });
+      });
+
+      buildSliders();
+      updateCalc();
+    }
+
+    // ----------------------------------------------------------------------------
+    // LAB 7: Associative Memory & Hebbian Outer Product M = sum v_i k_i^T
+    // ----------------------------------------------------------------------------
+    function lab7AssociativeHebbian(container) {
+      const facts = [
+        { name: 'Anı 1 (Dik Anahtar)', k: [1, 0, 0, 0], v: [0.9, 0.2, 0.0, 0.0], active: true },
+        { name: 'Anı 2 (Dik Anahtar)', k: [0, 1, 0, 0], v: [0.0, 0.8, 0.5, 0.0], active: true },
+        { name: 'Anı 3 (Dik Anahtar)', k: [0, 0, 1, 0], v: [0.1, 0.0, 0.9, 0.4], active: false },
+        { name: 'Anı 4 (Çakışan Anahtar! k₄≈k₁)', k: [0.8, 0.6, 0, 0], v: [-0.9, -0.7, 0.0, 0.8], active: false }
+      ];
+
+      container.innerHTML = `
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          <div class="bg-obsidian p-4 rounded-xl border border-slate-800 space-y-2.5">
+            <div class="text-xs font-mono text-cyan-300 font-bold">Matrise Yazılacak Anıları Seçin (vᵢ · kᵢᵀ):</div>
+            <div id="l7_toggles" class="space-y-2"></div>
+            <div id="l7_queryRes" class="mt-3 p-3 rounded-xl bg-panel border border-slate-800 text-xs font-mono space-y-1"></div>
+          </div>
+
+          <div class="bg-obsidian p-4 rounded-xl border border-slate-800 flex flex-col items-center justify-center">
+            <div class="text-xs font-mono text-slate-300 mb-3">4×4 Hafıza Matrisi M = Σ vᵢ kᵢᵀ Isı Haritası</div>
+            <div id="l7_matrixGrid" class="grid grid-cols-4 gap-1.5"></div>
+          </div>
+        </div>
+      `;
+
+      const togglesEl = container.querySelector('#l7_toggles');
+      const gridEl = container.querySelector('#l7_matrixGrid');
+      const queryRes = container.querySelector('#l7_queryRes');
+
+      function render() {
+        // Compute 4x4 M
+        const M = Array.from({ length: 4 }, () => [0, 0, 0, 0]);
+        facts.forEach(f => {
+          if (!f.active) return;
+          for (let r = 0; r < 4; r++) {
+            for (let c = 0; c < 4; c++) {
+              M[r][c] += f.v[r] * f.k[c];
+            }
+          }
+        });
+
+        togglesEl.innerHTML = '';
+        facts.forEach((f, idx) => {
+          const lbl = document.createElement('label');
+          lbl.className = 'flex items-center justify-between p-2 rounded-lg bg-panel border border-slate-800 cursor-pointer text-xs';
+          lbl.innerHTML = `
+            <span class="flex items-center gap-2">
+              <input type="checkbox" ${f.active ? 'checked' : ''} class="accent-cyan-400 w-4 h-4" />
+              <span class="${idx === 3 ? 'text-rose-300 font-semibold' : 'text-slate-200'}">${f.name}</span>
+            </span>
+            <span class="font-mono text-[10px] text-slate-400">k=[${f.k.join(',')}]</span>
+          `;
+          lbl.querySelector('input').addEventListener('change', e => {
+            f.active = e.target.checked;
+            render();
+          });
+          togglesEl.appendChild(lbl);
+        });
+
+        // Matrix heatmap
+        gridEl.innerHTML = '';
+        for (let r = 0; r < 4; r++) {
+          for (let c = 0; c < 4; c++) {
+            const val = M[r][c];
+            const intensity = Math.min(1, Math.abs(val));
+            const bg = val >= 0
+              ? `rgba(34, 211, 238, ${0.08 + intensity * 0.65})`
+              : `rgba(251, 113, 133, ${0.08 + intensity * 0.65})`;
+            const cell = document.createElement('div');
+            cell.style.backgroundColor = bg;
+            cell.className = 'w-14 h-12 rounded-lg border border-slate-700/70 flex items-center justify-center font-mono text-xs text-white font-semibold';
+            cell.textContent = val.toFixed(2);
+            gridEl.appendChild(cell);
+          }
+        }
+
+        // Recall test for k1 = [1,0,0,0]
+        const k1 = facts[0].k;
+        const recalled = [0, 1, 2, 3].map(r => M[r].reduce((s, mrc, c) => s + mrc * k1[c], 0));
+        const err = Math.sqrt(recalled.reduce((s, val, i) => s + Math.pow(val - (facts[0].active ? facts[0].v[i] : 0), 2), 0));
+
+        queryRes.innerHTML = `
+          <div class="text-slate-400">Sorgu: <span class="text-cyan-300">M · k₁</span> (Anı 1 Geri Çağırma Testi)</div>
+          <div>Beklenen v₁ : <span class="text-emerald-300">[ ${facts[0].v.map(n=>n.toFixed(2)).join(', ')} ]</span></div>
+          <div>Okunan M·k₁: <span class="${err > 0.05 ? 'text-rose-400 font-bold' : 'text-emerald-300 font-bold'}">[ ${recalled.map(n=>n.toFixed(2)).join(', ')} ]</span></div>
+          <div class="pt-1 ${err > 0.05 ? 'text-rose-300' : 'text-emerald-400'}">
+            ${err > 0.05 ? `⚠️ Çakışan Anı 4 yüzünden hata oluştu (||hata|| = ${err.toFixed(2)})!` : '✓ Sıfır girişim! Dik anahtarlar birbirini hiç bozmadı.'}
+          </div>
+        `;
+      }
+
+      render();
+    }
+
+    // ----------------------------------------------------------------------------
+    // LAB 8: 2D Orthogonality & Cross-Talk Vector Canvas
+    // ----------------------------------------------------------------------------
+    function lab8OrthogonalityCanvas(container) {
+      container.innerHTML = `
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-5 items-center">
+          <div class="bg-obsidian p-4 rounded-xl border border-slate-800 space-y-4">
+            <div>
+              <div class="flex justify-between text-xs font-mono mb-1.5">
+                <span>Anahtarlar Arası Açı (θ):</span>
+                <span id="l8_angleVal" class="text-cyan-300 font-bold">90° (Tam Dik)</span>
+              </div>
+              <input id="l8_angleSlider" type="range" min="5" max="90" value="90" class="w-full" />
+            </div>
+
+            <div class="grid grid-cols-2 gap-3 text-center font-mono">
+              <div class="p-3 rounded-xl bg-panel border border-slate-800">
+                <div class="text-[10px] text-slate-400">İç Çarpım cos(θ)</div>
+                <div id="l8_cosVal" class="text-lg font-bold text-emerald-400 mt-1">0.000</div>
+              </div>
+              <div class="p-3 rounded-xl bg-panel border border-slate-800">
+                <div class="text-[10px] text-slate-400">Yanlış Bilgi Sızıntısı</div>
+                <div id="l8_bleedVal" class="text-lg font-bold text-emerald-400 mt-1">%0.0</div>
+              </div>
+            </div>
+
+            <p id="l8_msg" class="text-xs text-slate-300 leading-relaxed"></p>
+          </div>
+
+          <div class="bg-obsidian p-3 rounded-xl border border-slate-800 flex justify-center">
+            <canvas id="l8_canvas" width="280" height="240" class="max-w-full"></canvas>
+          </div>
+        </div>
+      `;
+
+      const slider = container.querySelector('#l8_angleSlider');
+      const canvas = container.querySelector('#l8_canvas');
+      const ctx = canvas.getContext('2d');
+
+      function update() {
+        const deg = parseInt(slider.value, 10);
+        const rad = (deg * Math.PI) / 180;
+        const cosVal = Math.cos(rad);
+
+        container.querySelector('#l8_angleVal').textContent = `${deg}° ${deg === 90 ? '(Tam Dik!)' : deg < 35 ? '(Şiddetli Çarpışma!)' : ''}`;
+        const cosEl = container.querySelector('#l8_cosVal');
+        const bleedEl = container.querySelector('#l8_bleedVal');
+        cosEl.textContent = cosVal.toFixed(3);
+        bleedEl.textContent = `%${(cosVal * 100).toFixed(1)}`;
+
+        const isGood = deg >= 75;
+        cosEl.className = `text-lg font-bold mt-1 ${isGood ? 'text-emerald-400' : 'text-rose-400'}`;
+        bleedEl.className = `text-lg font-bold mt-1 ${isGood ? 'text-emerald-400' : 'text-rose-400'}`;
+
+        container.querySelector('#l8_msg').innerHTML = deg === 90
+          ? `✅ <strong>Sıfır Cross-Talk:</strong> $k_1$ ve $k_2$ birbirine 90° dik olduğu için $k_1$ sorgulandığında $v_2$'den gelen sızıntı tam <strong>0</strong> olur.`
+          : `⚠️ $k_2$ vektörü $k_1$ üzerine <strong>${cosVal.toFixed(2)}</strong> uzunluğunda gölge düşürüyor (kırmızı kesikli izdüşüm). Bu gölge kadar yanlış anı cevaba karışır!`;
+        renderInlineMathInElement(container.querySelector('#l8_msg'));
+
+        // Draw 2D vectors
+        ctx.clearRect(0, 0, 280, 240);
+        const ox = 45, oy = 195, len = 155;
+
+        // Grid circle arc
+        ctx.strokeStyle = '#1e293b';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.arc(ox, oy, len, -Math.PI / 2, 0);
+        ctx.stroke();
+
+        // k1 horizontal (Emerald)
+        ctx.strokeStyle = '#34d399';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(ox, oy);
+        ctx.lineTo(ox + len, oy);
+        ctx.stroke();
+        ctx.fillStyle = '#34d399';
+        ctx.font = '12px JetBrains Mono';
+        ctx.fillText('k₁ (Sorgulanan)', ox + len - 65, oy + 20);
+
+        // k2 at angle deg (Cyan)
+        const k2x = ox + len * Math.cos(rad);
+        const k2y = oy - len * Math.sin(rad);
+        ctx.strokeStyle = '#22d3ee';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(ox, oy);
+        ctx.lineTo(k2x, k2y);
+        ctx.stroke();
+        ctx.fillStyle = '#22d3ee';
+        ctx.fillText('k₂', k2x + 6, k2y);
+
+        // Projection shadow onto k1 (Rose)
+        if (deg < 90) {
+          ctx.strokeStyle = '#fb7185';
+          ctx.lineWidth = 2;
+          ctx.setLineDash([4, 4]);
+          ctx.beginPath();
+          ctx.moveTo(k2x, k2y);
+          ctx.lineTo(k2x, oy);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          ctx.strokeStyle = '#fb7185';
+          ctx.lineWidth = 5;
+          ctx.beginPath();
+          ctx.moveTo(ox, oy);
+          ctx.lineTo(k2x, oy);
+          ctx.stroke();
+        }
+      }
+
+      slider.addEventListener('input', update);
+      update();
+    }
+
+    // ----------------------------------------------------------------------------
+    // LAB 9: Gram Matrix G = K^T K & Gram-Whitening (lorLLM v5)
+    // ----------------------------------------------------------------------------
+    function lab9GramWhitening(container) {
+      let whitened = false;
+      container.innerHTML = `
+        <div class="flex flex-wrap items-center justify-between gap-3 bg-obsidian/80 p-4 rounded-xl border border-slate-800">
+          <div class="flex-1 min-w-[200px]">
+            <div class="flex justify-between text-xs font-mono mb-1">
+              <span>Anahtarlar Arası Doğal Benzerlik (ρ):</span>
+              <span id="l9_rhoVal" class="text-amber-300 font-bold">0.72</span>
+            </div>
+            <input id="l9_rhoSlider" type="range" min="0.05" max="0.90" step="0.05" value="0.70" class="w-full" />
+          </div>
+
+          <button id="l9_toggleBtn" class="px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition border">
+            ✨ Gram-Whitening Uygula (v5)
+          </button>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-5 items-center">
+          <div class="bg-obsidian p-4 rounded-xl border border-slate-800 flex flex-col items-center">
+            <div id="l9_matTitle" class="text-xs font-mono text-slate-300 mb-3">Ham Gram Matrisi G = KᵀK</div>
+            <div id="l9_grid" class="grid grid-cols-4 gap-1.5"></div>
+          </div>
+
+          <div class="bg-obsidian p-4 rounded-xl border border-slate-800 space-y-3">
+            <div class="text-xs font-mono text-slate-400">Köşegen Dışı Girişim Enerjisi (Off-Diagonal Cross-Talk):</div>
+            <div id="l9_offDiag" class="text-2xl font-mono font-bold"></div>
+            <div class="text-xs font-mono text-slate-400 pt-1">Exact Match (Keskin Hatırlama) Simülasyonu:</div>
+            <div id="l9_emScore" class="text-xl font-mono font-bold"></div>
+            <p id="l9_explain" class="text-xs text-slate-400 leading-relaxed"></p>
+          </div>
+        </div>
+      `;
+
+      const rhoSlider = container.querySelector('#l9_rhoSlider');
+      const toggleBtn = container.querySelector('#l9_toggleBtn');
+      const grid = container.querySelector('#l9_grid');
+
+      function render() {
+        const rho = parseFloat(rhoSlider.value);
+        container.querySelector('#l9_rhoVal').textContent = rho.toFixed(2);
+
+        if (whitened) {
+          toggleBtn.className = 'px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold bg-emerald-500 text-slate-950 border-emerald-300 shadow-lg';
+          toggleBtn.textContent = '✓ Gram-Whitening Aktif (K̃ᵀK̃ ≈ I)';
+          container.querySelector('#l9_matTitle').textContent = 'Beyazlatılmış Gram Matrisi G̃ = K̃ᵀK̃ ≈ I';
+        } else {
+          toggleBtn.className = 'px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold bg-cyan-500/20 text-cyan-200 border-cyan-400/50 hover:bg-cyan-500/30';
+          toggleBtn.textContent = '✨ Gram-Whitening Uygula (v5)';
+          container.querySelector('#l9_matTitle').textContent = 'Ham Gram Matrisi G = KᵀK (Girişimli)';
+        }
+
+        grid.innerHTML = '';
+        let offSum = 0;
+        for (let r = 0; r < 4; r++) {
+          for (let c = 0; c < 4; c++) {
+            let val;
+            if (r === c) {
+              val = 1.0;
+            } else {
+              val = whitened ? 0.01 * Math.pow(rho, Math.abs(r - c)) : Math.pow(rho, Math.abs(r - c));
+              offSum += Math.abs(val);
+            }
+
+            const isDiag = r === c;
+            const bg = isDiag
+              ? 'rgba(52, 211, 153, 0.45)'
+              : `rgba(251, 113, 133, ${Math.min(0.85, val * 0.85)})`;
+
+            const cell = document.createElement('div');
+            cell.style.backgroundColor = bg;
+            cell.className = 'w-14 h-12 rounded-lg border border-slate-700 flex items-center justify-center font-mono text-xs font-semibold text-white';
+            cell.textContent = val.toFixed(2);
+            grid.appendChild(cell);
+          }
+        }
+
+        const offEl = container.querySelector('#l9_offDiag');
+        const emEl = container.querySelector('#l9_emScore');
+        offEl.textContent = offSum.toFixed(2);
+        offEl.className = `text-2xl font-mono font-bold ${whitened ? 'text-emerald-400' : 'text-rose-400'}`;
+
+        const em = whitened ? 98.4 : Math.max(18, 98 - rho * 82);
+        emEl.textContent = `%${em.toFixed(1)} Doğruluk`;
+        emEl.className = `text-xl font-mono font-bold ${whitened ? 'text-emerald-300' : 'text-amber-300'}`;
+
+        container.querySelector('#l9_explain').textContent = whitened
+          ? 'Kırmızı köşegen dışı hücreler sıfırlandı! Anahtarlar birbirine dikleştirildiği için dar bir rank içinde tüm anahtar-değer çiftleri birbirini ezmeden okunabiliyor.'
+          : 'Köşegen dışındaki kırmızı hücreler farklı anıların birbirine ne kadar sızdığını gösteriyor. "Gram-Whitening Uygula" butonuna basarak v5 dönüşümünü görün.';
+      }
+
+      rhoSlider.addEventListener('input', render);
+      toggleBtn.addEventListener('click', () => { whitened = !whitened; render(); });
+      render();
+    }
+
+    // ----------------------------------------------------------------------------
+    // LAB 10: Moore-Penrose Pseudo-Inverse (V K^+) vs Naive Hebbian (V K^T)
+    // ----------------------------------------------------------------------------
+    function lab10PseudoInverse(container) {
+      container.innerHTML = `
+        <div class="bg-obsidian/80 p-4 rounded-xl border border-slate-800 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="text-xs font-mono text-slate-300">Ridge Düzenlileştirme Katsayısı (λ):</span>
+            <span id="l10_lamVal" class="text-xs font-mono text-cyan-300 font-bold">λ = 0.01</span>
+          </div>
+          <input id="l10_lamSlider" type="range" min="0.001" max="0.5" step="0.01" value="0.01" class="w-full" />
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div class="bg-obsidian p-4 rounded-xl border border-rose-500/30 space-y-2">
+            <div class="text-xs font-mono text-rose-300 font-bold">1. Kaba Hebbian Yazma: ΔW = V Kᵀ</div>
+            <div id="l10_hebbList" class="space-y-2 text-xs font-mono pt-1"></div>
+          </div>
+
+          <div class="bg-obsidian p-4 rounded-xl border border-emerald-500/30 space-y-2">
+            <div class="text-xs font-mono text-emerald-300 font-bold">2. Sözde-Ters Çözüm: ΔW* = V (KᵀK + λI)⁻¹ Kᵀ</div>
+            <div id="l10_pinvList" class="space-y-2 text-xs font-mono pt-1"></div>
+          </div>
+        </div>
+      `;
+
+      // 2x2 correlated keys in 2D for exact analytical matrix inversion in JS
+      const K = [
+        [0.92, 0.75], // dim 1 of k1, k2
+        [0.39, 0.66]  // dim 2 of k1, k2
+      ];
+      const V = [
+        [1.0, 0.0], // target v1=[1,0], v2=[0,1]
+        [0.0, 1.0]
+      ];
+
+      const lamSlider = container.querySelector('#l10_lamSlider');
+
+      function update() {
+        const lam = parseFloat(lamSlider.value);
+        container.querySelector('#l10_lamVal').textContent = `λ = ${lam.toFixed(3)}`;
+
+        // Naive Hebbian: W_h = V * K^T (2x2)
+        // Since V = I, W_h = K^T. Recall = W_h * K = K^T * K
+        const g00 = K[0][0]*K[0][0] + K[1][0]*K[1][0];
+        const g01 = K[0][0]*K[0][1] + K[1][0]*K[1][1];
+        const g11 = K[0][1]*K[0][1] + K[1][1]*K[1][1];
+
+        const hebbRec1 = [g00, g01];
+        const hebbRec2 = [g01, g11];
+        const hebbErr = Math.hypot(hebbRec1[0]-1, hebbRec1[1]-0) + Math.hypot(hebbRec2[0]-0, hebbRec2[1]-1);
+
+        // Pseudo-inverse: (K^T K + lam I)^-1 * K^T K
+        const a = g00 + lam, b = g01, d = g11 + lam;
+        const det = a * d - b * b;
+        const inv00 = d / det, inv01 = -b / det, inv11 = a / det;
+
+        // Recall = (G + lam I)^-1 * G
+        const pinvRec1 = [inv00 * g00 + inv01 * g01, inv01 * g00 + inv11 * g01];
+        const pinvRec2 = [inv00 * g01 + inv01 * g11, inv01 * g01 + inv11 * g11];
+        const pinvErr = Math.hypot(pinvRec1[0]-1, pinvRec1[1]-0) + Math.hypot(pinvRec2[0]-0, pinvRec2[1]-1);
+
+        container.querySelector('#l10_hebbList').innerHTML = `
+          <div>Hedef v₁ = [1.00, 0.00] → Okunan: <span class="text-rose-300">[${hebbRec1[0].toFixed(2)}, ${hebbRec1[1].toFixed(2)}]</span></div>
+          <div>Hedef v₂ = [0.00, 1.00] → Okunan: <span class="text-rose-300">[${hebbRec2[0].toFixed(2)}, ${hebbRec2[1].toFixed(2)}]</span></div>
+          <div class="pt-2 text-rose-400 font-bold">Toplam Geri Çağırma Hatası: ${hebbErr.toFixed(3)}</div>
+        `;
+
+        container.querySelector('#l10_pinvList').innerHTML = `
+          <div>Hedef v₁ = [1.00, 0.00] → Okunan: <span class="text-emerald-300">[${pinvRec1[0].toFixed(2)}, ${pinvRec1[1].toFixed(2)}]</span></div>
+          <div>Hedef v₂ = [0.00, 1.00] → Okunan: <span class="text-emerald-300">[${pinvRec2[0].toFixed(2)}, ${pinvRec2[1].toFixed(2)}]</span></div>
+          <div class="pt-2 text-emerald-400 font-bold">Toplam Geri Çağırma Hatası: ${pinvErr.toFixed(3)}</div>
+        `;
+      }
+
+      lamSlider.addEventListener('input', update);
+      update();
+    }
+
+    // ----------------------------------------------------------------------------
+    // LAB 11: Gated Erase-and-Write / Householder Update (Fact Update)
+    // ----------------------------------------------------------------------------
+    function lab11HouseholderErase(container) {
+      container.innerHTML = `
+        <div class="bg-obsidian/80 p-4 rounded-xl border border-slate-800 space-y-3">
+          <div class="text-xs text-slate-300">
+            <strong>Senaryo (Fact Update):</strong> Tur 1'de hafızaya <code class="text-amber-300">sunucu_portu = 8080</code> yazıldı. Tur 18'de kullanıcı <code class="text-emerald-300">"Portu 9090 olarak değiştir"</code> dedi.
+          </div>
+          <div>
+            <div class="flex justify-between text-xs font-mono mb-1">
+              <span>Silme Kapısı Katsayısı (β):</span>
+              <span id="l11_betaVal" class="text-cyan-300 font-bold">β = 1.00 (Tam Projeksiyon Silmesi)</span>
+            </div>
+            <input id="l11_betaSlider" type="range" min="0" max="1" step="0.05" value="1.0" class="w-full" />
+            <div class="flex justify-between text-[10px] font-mono text-slate-500 mt-1">
+              <span>β=0 (Silmeden Üstüne Ekle)</span>
+              <span>β=0.5 (Kısmi Silme)</span>
+              <span>β=1.0 (Eskiyi Tam Kazı ve Yaz)</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div class="bg-obsidian p-4 rounded-xl border border-slate-800 space-y-2">
+            <div class="text-xs font-mono text-amber-300">Eski Kayıt İzi ("8080" Gücü)</div>
+            <div id="l11_oldPct" class="text-2xl font-mono font-bold"></div>
+            <div class="w-full h-2.5 bg-slate-800 rounded-full overflow-hidden">
+              <div id="l11_oldBar" class="h-full bg-rose-500 transition-all"></div>
+            </div>
+          </div>
+
+          <div class="bg-obsidian p-4 rounded-xl border border-slate-800 space-y-2">
+            <div class="text-xs font-mono text-emerald-300">Güncel Kayıt İzi ("9090" Gücü)</div>
+            <div id="l11_newPct" class="text-2xl font-mono font-bold text-emerald-400">1.00</div>
+            <div class="w-full h-2.5 bg-slate-800 rounded-full overflow-hidden">
+              <div id="l11_newBar" class="h-full bg-emerald-400 transition-all" style="width:100%"></div>
+            </div>
+          </div>
+        </div>
+
+        <div id="l11_status" class="p-3.5 rounded-xl border text-xs"></div>
+      `;
+
+      const slider = container.querySelector('#l11_betaSlider');
+
+      function update() {
+        const beta = parseFloat(slider.value);
+        // M_t k = M_{t-1}(1 - beta) k + v_new = (1 - beta) v_old + 1.0 v_new
+        const oldStrength = 1 - beta;
+        const newStrength = 1.0;
+
+        container.querySelector('#l11_betaVal').textContent = `β = ${beta.toFixed(2)}`;
+        container.querySelector('#l11_oldPct').textContent = oldStrength.toFixed(2);
+        container.querySelector('#l11_oldPct').className = `text-2xl font-mono font-bold ${oldStrength > 0.15 ? 'text-rose-400' : 'text-slate-400'}`;
+        container.querySelector('#l11_oldBar').style.width = `${oldStrength * 100}%`;
+
+        const st = container.querySelector('#l11_status');
+        if (beta < 0.75) {
+          st.className = 'p-3.5 rounded-xl border border-rose-500/40 bg-rose-500/10 text-rose-200 text-xs';
+          st.innerHTML = `⚠️ <strong>Çakışma Riski:</strong> Eski "8080" vektörü silinmediği için (${oldStrength.toFixed(2)} gücünde duruyor), model sorgulandığında 8080 ile 9090 arasında kararsız kalır!`;
+        } else {
+          st.className = 'p-3.5 rounded-xl border border-emerald-500/40 bg-emerald-500/10 text-emerald-200 text-xs';
+          st.innerHTML = `✅ <strong>Temiz Fact Update:</strong> $(I - \\beta k_t k_t^T)$ operatörü ham metne ihtiyaç duymadan eski 8080 kaydını ağırlık matrisinden sildi ve yerine 9090 yazdı.`;
+          renderInlineMathInElement(st);
+        }
+      }
+
+      slider.addEventListener('input', update);
+      update();
+    }
+
+    // ----------------------------------------------------------------------------
+    // LAB 12: RLS & Gated Delta Rule (Surprise-Driven Streaming)
+    // ----------------------------------------------------------------------------
+    function lab12GatedDeltaRLS(container) {
+      let memVal = 0.0; // Current scalar memory value for key "framework" (0=bos, 1=FastAPI, -1=GoFiber)
+      const history = [];
+
+      container.innerHTML = `
+        <div class="flex flex-wrap gap-2">
+          <button id="l12_btnNew" class="px-3 py-2 rounded-xl text-xs font-semibold bg-cyan-500/20 text-cyan-200 border border-cyan-400/40 hover:bg-cyan-500/30 transition">
+            + Mesaj Gönder: "Backend FastAPI olsun" (v = +1.0)
+          </button>
+          <button id="l12_btnRepeat" class="px-3 py-2 rounded-xl text-xs font-semibold bg-slate-800 text-slate-200 border border-slate-700 hover:bg-slate-700 transition">
+            + Mesaj Gönder: "Evet FastAPI ile devam" (Tekrar, v = +1.0)
+          </button>
+          <button id="l12_btnFlip" class="px-3 py-2 rounded-xl text-xs font-semibold bg-amber-500/20 text-amber-200 border border-amber-400/40 hover:bg-amber-500/30 transition">
+            ⚡ Fikir Değiştir: "Vazgeçtim, Go Fiber olsun!" (v = -1.0)
+          </button>
+          <button id="l12_btnReset" class="px-3 py-2 rounded-xl text-xs font-mono text-slate-400 hover:text-white">
+            Sıfırla
+          </button>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-3 text-center font-mono">
+          <div class="bg-obsidian p-3.5 rounded-xl border border-slate-800">
+            <div class="text-[10px] text-slate-400">Hatırlanan Tahmin (v̂_t)</div>
+            <div id="l12_vhat" class="text-lg font-bold text-slate-200 mt-1">0.00</div>
+          </div>
+          <div class="bg-obsidian p-3.5 rounded-xl border border-amber-500/30">
+            <div class="text-[10px] text-slate-400">Sürpriz / Hata ||e_t||</div>
+            <div id="l12_err" class="text-lg font-bold text-amber-300 mt-1">0.00</div>
+          </div>
+          <div class="bg-obsidian p-3.5 rounded-xl border border-emerald-500/30">
+            <div class="text-[10px] text-slate-400">Yeni Matris Durumu (ΔW_t)</div>
+            <div id="l12_state" class="text-lg font-bold text-emerald-400 mt-1">Boş (0.00)</div>
+          </div>
+        </div>
+
+        <div id="l12_log" class="bg-obsidian border border-slate-800 rounded-xl p-4 space-y-2 max-h-48 overflow-y-auto text-xs font-mono">
+          <div class="text-slate-500">Yukarıdaki butonlarla streaming sohbet turlarını besleyin...</div>
+        </div>
+      `;
+
+      function stepStream(label, targetV) {
+        const vHat = memVal;
+        const err = targetV - vHat;
+        const beta = 0.92;
+        memVal = memVal + beta * err;
+
+        container.querySelector('#l12_vhat').textContent = vHat.toFixed(2);
+        container.querySelector('#l12_err').textContent = Math.abs(err).toFixed(2);
+        container.querySelector('#l12_state').textContent = `${memVal.toFixed(2)} (${memVal > 0.4 ? 'FastAPI' : memVal < -0.4 ? 'Go Fiber' : 'Nötr'})`;
+
+        history.unshift({
+          turn: history.length + 1,
+          label,
+          surprise: Math.abs(err),
+          note: Math.abs(err) < 0.15
+            ? 'Sürpriz ≈ 0 → Matris neredeyse hiç değiştirilmedi (stabil korundu!)'
+            : 'Yüksek Sürpriz! → Matris sadece fark kadar cerrahi güncellendi.'
+        });
+
+        const logEl = container.querySelector('#l12_log');
+        logEl.innerHTML = history.map(h => `
+          <div class="p-2 rounded-lg bg-panel border border-slate-800 flex flex-wrap justify-between gap-2">
+            <span><strong class="text-cyan-300">Tur ${h.turn}:</strong> ${h.label}</span>
+            <span class="${h.surprise < 0.15 ? 'text-emerald-400' : 'text-amber-300'}">||e_t|| = ${h.surprise.toFixed(2)} — ${h.note}</span>
+          </div>
+        `).join('');
+      }
+
+      container.querySelector('#l12_btnNew').addEventListener('click', () => stepStream('FastAPI seçildi', 1.0));
+      container.querySelector('#l12_btnRepeat').addEventListener('click', () => stepStream('FastAPI tekrarlandı', 1.0));
+      container.querySelector('#l12_btnFlip').addEventListener('click', () => stepStream('Go Fiber olarak değiştirildi', -1.0));
+      container.querySelector('#l12_btnReset').addEventListener('click', () => {
+        memVal = 0;
+        history.length = 0;
+        container.querySelector('#l12_vhat').textContent = '0.00';
+        container.querySelector('#l12_err').textContent = '0.00';
+        container.querySelector('#l12_state').textContent = 'Boş (0.00)';
+        container.querySelector('#l12_log').innerHTML = `<div class="text-slate-500">Matris sıfırlandı (memset 0). Yeni oturum hazır!</div>`;
+      });
+    }
+
+    // ----------------------------------------------------------------------------
+    // LAB 13: Regularization Decay (alpha) & Shannon Capacity
+    // ----------------------------------------------------------------------------
+    function lab13ShannonDecay(container) {
+      let dataType = 'semantic'; // 'semantic' | 'high_entropy'
+      container.innerHTML = `
+        <div class="flex flex-wrap gap-2">
+          <button id="l13_semBtn" class="px-3.5 py-2 rounded-xl text-xs font-semibold border transition">
+            Düşük Entropi: Mimari Kararlar & Görev Özeti
+          </button>
+          <button id="l13_entBtn" class="px-3.5 py-2 rounded-xl text-xs font-semibold border transition">
+            Yüksek Entropi: 64-Haneli Rastgele API Key & Ham Dump
+          </button>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4 bg-obsidian/80 p-4 rounded-xl border border-slate-800">
+          <div>
+            <div class="flex justify-between text-xs font-mono mb-1">
+              <span>Dynamic LoRA Rank (r):</span>
+              <span id="l13_rVal" class="text-cyan-300 font-bold">r = 16</span>
+            </div>
+            <input id="l13_rSlider" type="range" min="4" max="64" step="4" value="16" class="w-full" />
+          </div>
+          <div>
+            <div class="flex justify-between text-xs font-mono mb-1">
+              <span>Unutma Sönümü (α):</span>
+              <span id="l13_aVal" class="text-emerald-300 font-bold">α = 0.92</span>
+            </div>
+            <input id="l13_aSlider" type="range" min="0.80" max="1.00" step="0.01" value="0.92" class="w-full" />
+          </div>
+        </div>
+
+        <div class="bg-obsidian p-4 rounded-xl border border-slate-800 space-y-3">
+          <div class="flex justify-between text-xs font-mono">
+            <span>Shannon Kapasite Doluluk Oranı:</span>
+            <span id="l13_satText" class="font-bold"></span>
+          </div>
+          <div class="w-full h-3 bg-slate-800 rounded-full overflow-hidden">
+            <div id="l13_satBar" class="h-full transition-all duration-300"></div>
+          </div>
+          <canvas id="l13_canvas" class="w-full h-40 block pt-2"></canvas>
+        </div>
+      `;
+
+      const semBtn = container.querySelector('#l13_semBtn');
+      const entBtn = container.querySelector('#l13_entBtn');
+      const rSlider = container.querySelector('#l13_rSlider');
+      const aSlider = container.querySelector('#l13_aSlider');
+      const canvas = container.querySelector('#l13_canvas');
+
+      function update() {
+        const r = parseInt(rSlider.value, 10);
+        const alpha = parseFloat(aSlider.value);
+
+        container.querySelector('#l13_rVal').textContent = `r = ${r}`;
+        container.querySelector('#l13_aVal').textContent = `α = ${alpha.toFixed(2)}`;
+
+        semBtn.className = `px-3.5 py-2 rounded-xl text-xs font-semibold border transition ${
+          dataType === 'semantic' ? 'bg-emerald-500/20 text-emerald-200 border-emerald-400/50' : 'bg-slate-800 text-slate-400 border-slate-700'
+        }`;
+        entBtn.className = `px-3.5 py-2 rounded-xl text-xs font-semibold border transition ${
+          dataType === 'high_entropy' ? 'bg-rose-500/20 text-rose-200 border-rose-400/50' : 'bg-slate-800 text-slate-400 border-slate-700'
+        }`;
+
+        const demand = dataType === 'semantic' ? 18 : 95;
+        const sat = Math.min(100, (demand / r) * 16);
+        const satBar = container.querySelector('#l13_satBar');
+        const satText = container.querySelector('#l13_satText');
+
+        satBar.style.width = `${sat}%`;
+        satBar.className = `h-full transition-all duration-300 ${sat > 85 ? 'bg-rose-500' : 'bg-emerald-400'}`;
+        satText.textContent = sat > 85 ? `%${sat.toFixed(0)} (Kapasite Aşımı — Pasif Arşiv İşaretçisi Gerekli!)` : `%${sat.toFixed(0)} (Rahat Kapasite)`;
+        satText.className = `font-bold ${sat > 85 ? 'text-rose-400' : 'text-emerald-400'}`;
+
+        // Draw decay curve of reinforced goal vs unreinforced greeting over 20 turns
+        const dpr = window.devicePixelRatio || 1;
+        const rect = canvas.getBoundingClientRect();
+        canvas.width = rect.width * dpr;
+        canvas.height = rect.height * dpr;
+        const ctx = canvas.getContext('2d');
+        ctx.scale(dpr, dpr);
+        const W = rect.width, H = rect.height;
+        ctx.clearRect(0, 0, W, H);
+
+        // Greeting curve: alpha^t
+        ctx.strokeStyle = '#fb7185';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        for (let t = 0; t <= 20; t++) {
+          const x = 30 + (t / 20) * (W - 45);
+          const val = Math.pow(alpha, t);
+          const y = (H - 22) - val * (H - 38);
+          if (t === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+
+        // Active Goal curve (reinforced)
+        ctx.strokeStyle = '#34d399';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        let goal = 1.0;
+        for (let t = 0; t <= 20; t++) {
+          if (t > 0) goal = Math.min(1.0, goal * alpha + (t % 4 === 0 ? 0.35 : 0.04));
+          const x = 30 + (t / 20) * (W - 45);
+          const y = (H - 22) - goal * (H - 38);
+          if (t === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+
+        ctx.font = '11px JetBrains Mono';
+        ctx.fillStyle = '#34d399';
+        ctx.fillText('── Aktif Hedef (Canlı Kalır)', 36, 16);
+        ctx.fillStyle = '#fb7185';
+        ctx.fillText('── İlk "Selam" Gürültüsü (αᵗ ile doğal silinir)', 245, 16);
+      }
+
+      semBtn.addEventListener('click', () => { dataType = 'semantic'; update(); });
+      entBtn.addEventListener('click', () => { dataType = 'high_entropy'; update(); });
+      rSlider.addEventListener('input', update);
+      aSlider.addEventListener('input', update);
+      setTimeout(update, 20);
+    }
+
+    // ----------------------------------------------------------------------------
+    // LAB 14: Test-Time Training (Gradient Descent) vs Amortized Write
+    // ----------------------------------------------------------------------------
+    function lab14TTTvsAmortized(container) {
+      container.innerHTML = `
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4 bg-obsidian/80 p-4 rounded-xl border border-slate-800">
+          <div>
+            <div class="flex justify-between text-xs font-mono mb-1">
+              <span>TTT Öğrenme Oranı (η):</span>
+              <span id="l14_lrVal" class="text-amber-300 font-bold">η = 0.25</span>
+            </div>
+            <input id="l14_lrSlider" type="range" min="0.05" max="1.05" step="0.05" value="0.25" class="w-full" />
+          </div>
+          <div>
+            <div class="flex justify-between text-xs font-mono mb-1">
+              <span>TTT İç Gradyan Adım Sayısı (k):</span>
+              <span id="l14_kVal" class="text-cyan-300 font-bold">k = 5 adım</span>
+            </div>
+            <input id="l14_kSlider" type="range" min="1" max="12" step="1" value="5" class="w-full" />
+          </div>
+        </div>
+
+        <div class="bg-obsidian p-4 rounded-xl border border-slate-800">
+          <canvas id="l14_canvas" class="w-full h-52 block"></canvas>
+          <div id="l14_summary" class="mt-3 text-xs font-mono text-slate-300 flex flex-wrap justify-between gap-2"></div>
+        </div>
+      `;
+
+      const lrSlider = container.querySelector('#l14_lrSlider');
+      const kSlider = container.querySelector('#l14_kSlider');
+      const canvas = container.querySelector('#l14_canvas');
+
+      function update() {
+        const lr = parseFloat(lrSlider.value);
+        const steps = parseInt(kSlider.value, 10);
+        container.querySelector('#l14_lrVal').textContent = `η = ${lr.toFixed(2)}`;
+        container.querySelector('#l14_kVal').textContent = `k = ${steps} adım`;
+
+        const dpr = window.devicePixelRatio || 1;
+        const rect = canvas.getBoundingClientRect();
+        canvas.width = rect.width * dpr;
+        canvas.height = rect.height * dpr;
+        const ctx = canvas.getContext('2d');
+        ctx.scale(dpr, dpr);
+        const W = rect.width, H = rect.height;
+        ctx.clearRect(0, 0, W, H);
+
+        // Quadratic bowl L(w) = (w)^2, optimal w* = 0, start w0 = -1.8
+        const toX = w => W / 2 + (w / 2.4) * (W * 0.44);
+        const toY = l => (H - 26) - Math.min(1.1, l / 3.6) * (H - 46);
+
+        // Draw Loss Bowl
+        ctx.strokeStyle = '#475569';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        for (let w = -2.2; w <= 2.2; w += 0.05) {
+          const x = toX(w), y = toY(w * w);
+          if (w === -2.2) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+
+        // TTT Iterative Gradient Descent: w_{t+1} = w_t - lr * 2 * w_t
+        let w = -1.8;
+        ctx.strokeStyle = '#fbbf24';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(toX(w), toY(w * w));
+        for (let i = 0; i < steps; i++) {
+          w = w - lr * (2 * w);
+          ctx.lineTo(toX(w), toY(w * w));
+        }
+        ctx.stroke();
+        ctx.fillStyle = '#fbbf24';
+        ctx.beginPath(); ctx.arc(toX(w), toY(w * w), 5, 0, Math.PI * 2); ctx.fill();
+
+        // lorLLM Direct Amortized Jump (Green Star at w*=0)
+        ctx.strokeStyle = '#34d399';
+        ctx.setLineDash([5, 4]);
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.moveTo(toX(-1.8), toY(3.24));
+        ctx.lineTo(toX(0), toY(0));
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = '#34d399';
+        ctx.beginPath();
+        ctx.arc(toX(0), toY(0), 6, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Start point w0 = -1.8
+        ctx.fillStyle = '#22d3ee';
+        ctx.beginPath();
+        ctx.arc(toX(-1.8), toY(3.24), 5, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Legend & Axis Labels
+        ctx.font = '11px JetBrains Mono';
+        ctx.fillStyle = '#22d3ee';
+        ctx.fillText('Başlangıç w₀', toX(-1.8) + 8, toY(3.24) + 4);
+        ctx.fillStyle = '#fbbf24';
+        ctx.fillText(`── TTT Gradyan İnişi (${steps} adım)`, 14, 18);
+        ctx.fillStyle = '#34d399';
+        ctx.fillText('╌╌ lorLLM Tek Adım Amortized Yazıcı (w*)', 14, 34);
+
+        const finalLoss = w * w;
+        const unstable = lr >= 1.0;
+        container.querySelector('#l14_summary').innerHTML = `
+          <span class="${unstable ? 'text-rose-400 font-bold' : 'text-amber-300'}">
+            TTT Son Kayıp: ${finalLoss.toFixed(4)} ${unstable ? '(⚠️ η çok yüksek — kararsız salınım!)' : `(${steps} iterasyon maliyeti)`}
+          </span>
+          <span class="text-emerald-400 font-bold">
+            lorLLM Amortized Kayıp: ~0.0000 (Tek Forward Pass)
+          </span>
+        `;
+      }
+
+      lrSlider.addEventListener('input', update);
+      kSlider.addEventListener('input', update);
+      window.addEventListener('resize', update);
+      activeCleanupFn = () => window.removeEventListener('resize', update);
+      setTimeout(update, 20);
+    }
+
+    // ----------------------------------------------------------------------------
+    // LAB 15: Truncated BPTT (24-Turn Forward State vs Chunked Backward Gradients)
+    // ----------------------------------------------------------------------------
+    function lab15TruncatedBPTT(container) {
+      const totalTurns = 24;
+      container.innerHTML = `
+        <div class="bg-obsidian/80 p-4 rounded-xl border border-slate-800 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
+            <span class="text-slate-300">Geri Yayılım Pencere Boyutu (τ / Chunk Size):</span>
+            <span id="l15_tauVal" class="text-cyan-300 font-bold">τ = 4 Tur</span>
+          </div>
+          <input id="l15_tauSlider" type="range" min="1" max="24" step="1" value="4" class="w-full" />
+          <div class="flex justify-between text-[10px] font-mono text-slate-500">
+            <span>τ=1 (En Hafif)</span>
+            <span>τ=4 (Önerilen)</span>
+            <span>τ=8</span>
+            <span>τ=16</span>
+            <span>τ=24 (Full BPTT — Ağır VRAM)</span>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-center font-mono">
+          <div class="bg-obsidian p-3.5 rounded-xl border border-emerald-500/30">
+            <div class="text-[10px] text-slate-400">İleri Hafıza Taşıma Ufku</div>
+            <div class="text-base font-bold text-emerald-400 mt-1">24 / 24 Tur (Kesintisiz)</div>
+          </div>
+          <div class="bg-obsidian p-3.5 rounded-xl border border-rose-500/30">
+            <div class="text-[10px] text-slate-400">Stop-Gradient (Detach) Duvarı</div>
+            <div id="l15_wallCount" class="text-base font-bold text-rose-400 mt-1">-- Duvar</div>
+          </div>
+          <div class="bg-obsidian p-3.5 rounded-xl border border-cyan-500/30">
+            <div class="text-[10px] text-slate-400">Eğitim Aktivasyon VRAM'i</div>
+            <div id="l15_vramVal" class="text-base font-bold text-cyan-300 mt-1">-- GB</div>
+          </div>
+        </div>
+
+        <div class="bg-obsidian border border-slate-800 rounded-xl p-4 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
+            <span class="text-emerald-400">→ Üst Şerit: Kesintisiz İleri Durum Akışı (ΔW₁ → ΔW₂₄)</span>
+            <span class="text-rose-400">┃ Kırmızı Çizgiler: detach() Gradyan Kesme Sınırları</span>
+          </div>
+          <div id="l15_timeline" class="grid grid-cols-6 sm:grid-cols-12 gap-1.5 pt-1"></div>
+        </div>
+      `;
+
+      const tauSlider = container.querySelector('#l15_tauSlider');
+      const timeline = container.querySelector('#l15_timeline');
+
+      function update() {
+        const tau = parseInt(tauSlider.value, 10);
+        const walls = Math.floor((totalTurns - 1) / tau);
+        const vramGB = 2.4 + tau * 1.45; // Base model + per-step stored graph activations
+
+        container.querySelector('#l15_tauVal').textContent = `τ = ${tau} Tur ${tau === 24 ? '(Full BPTT)' : ''}`;
+        container.querySelector('#l15_wallCount').textContent = `${walls} Detach Sınırı`;
+
+        const vramEl = container.querySelector('#l15_vramVal');
+        vramEl.textContent = `${vramGB.toFixed(1)} GB ${vramGB > 24 ? '(⚠️ 24GB OOM!)' : '(✓ Güvenli)'}`;
+        vramEl.className = `text-base font-bold mt-1 ${vramGB > 24 ? 'text-rose-400' : 'text-cyan-300'}`;
+
+        timeline.innerHTML = '';
+        for (let t = 1; t <= totalTurns; t++) {
+          const chunkIdx = Math.floor((t - 1) / tau);
+          const isChunkBoundary = (t % tau === 0) && (t < totalTurns);
+          const palette = chunkIdx % 2 === 0
+            ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-200'
+            : 'bg-violet-500/15 border-violet-500/40 text-violet-200';
+
+          const cell = document.createElement('div');
+          cell.className = `relative p-2 rounded-lg border text-center font-mono text-[11px] ${palette} ${
+            isChunkBoundary ? 'border-r-4 border-r-rose-500' : ''
+          }`;
+          cell.innerHTML = `
+            <div class="font-bold">T${t}</div>
+            <div class="text-[9px] text-emerald-400">M→</div>
+          `;
+          timeline.appendChild(cell);
+        }
+      }
+
+      tauSlider.addEventListener('input', update);
+      update();
+    }
+
+    // ----------------------------------------------------------------------------
+    // LAB 16: Entropy H(P), KL-Divergence & Sub-Symbolic Latent Recall Gate
+    // ----------------------------------------------------------------------------
+    function lab16KLRecallGate(container) {
+      const labels = ['30sn (Doğru)', '60sn', '15sn', '120sn', '5sn'];
+      const baseLogits = [3.2, 0.9, 0.6, 0.2, -0.3];
+
+      container.innerHTML = `
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-4 bg-obsidian/80 p-4 rounded-xl border border-slate-800">
+          <div>
+            <div class="flex justify-between text-xs font-mono mb-1">
+              <span>Teacher Kesinliği:</span>
+              <span id="l16_tSharpVal" class="text-cyan-300 font-bold">2.2</span>
+            </div>
+            <input id="l16_tSharp" type="range" min="0.8" max="3.0" step="0.2" value="2.2" class="w-full" />
+          </div>
+          <div>
+            <div class="flex justify-between text-xs font-mono mb-1">
+              <span>Student Unutma / Kayıp Oranı:</span>
+              <span id="l16_forgetVal" class="text-amber-300 font-bold">%80</span>
+            </div>
+            <input id="l16_forget" type="range" min="0" max="100" step="5" value="80" class="w-full" />
+          </div>
+          <div>
+            <div class="flex justify-between text-xs font-mono mb-1">
+              <span>Kapı Eşiği (θ_gate):</span>
+              <span id="l16_threshVal" class="text-emerald-300 font-bold">0.55</span>
+            </div>
+            <input id="l16_thresh" type="range" min="0.25" max="0.85" step="0.05" value="0.55" class="w-full" />
+          </div>
+        </div>
+
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center font-mono">
+          <div class="bg-obsidian p-3 rounded-xl border border-slate-800">
+            <div class="text-[10px] text-slate-400">Teacher Entropisi H(P_T)</div>
+            <div id="l16_ht" class="text-base font-bold text-cyan-300 mt-1">--</div>
+          </div>
+          <div class="bg-obsidian p-3 rounded-xl border border-slate-800">
+            <div class="text-[10px] text-slate-400">Student Entropisi H(Q_S)</div>
+            <div id="l16_hs" class="text-base font-bold text-violet-300 mt-1">--</div>
+          </div>
+          <div class="bg-obsidian p-3 rounded-xl border border-amber-500/30">
+            <div class="text-[10px] text-slate-400">KL-Iraksaması D_KL(P_T || Q_S)</div>
+            <div id="l16_kl" class="text-base font-bold text-amber-300 mt-1">--</div>
+          </div>
+          <div class="bg-obsidian p-3 rounded-xl border border-emerald-500/30">
+            <div class="text-[10px] text-slate-400">Latent Recall Gate (g)</div>
+            <div id="l16_gate" class="text-base font-bold text-emerald-400 mt-1">--</div>
+          </div>
+        </div>
+
+        <div id="l16_bars" class="bg-obsidian border border-slate-800 rounded-xl p-4 space-y-3"></div>
+
+        <div id="l16_gateBanner" class="p-4 rounded-xl border text-xs sm:text-sm transition-all"></div>
+      `;
+
+      const tSharpSlider = container.querySelector('#l16_tSharp');
+      const forgetSlider = container.querySelector('#l16_forget');
+      const threshSlider = container.querySelector('#l16_thresh');
+
+      function softmax(logits) {
+        const m = Math.max(...logits);
+        const exps = logits.map(z => Math.exp(z - m));
+        const s = exps.reduce((a, b) => a + b, 0);
+        return exps.map(e => e / s);
+      }
+
+      function entropy(probs) {
+        return -probs.reduce((acc, p) => acc + (p > 1e-12 ? p * Math.log(p) : 0), 0);
+      }
+
+      function update() {
+        const tScale = parseFloat(tSharpSlider.value);
+        const forgetPct = parseInt(forgetSlider.value, 10);
+        const forget = forgetPct / 100;
+        const thresh = parseFloat(threshSlider.value);
+
+        container.querySelector('#l16_tSharpVal').textContent = tScale.toFixed(1);
+        container.querySelector('#l16_forgetVal').textContent = `%${forgetPct}`;
+        container.querySelector('#l16_threshVal').textContent = thresh.toFixed(2);
+
+        // Teacher knows exact answer; Student logits flatten as forget -> 1
+        const pT = softmax(baseLogits.map(x => x * tScale));
+        const sScale = tScale * (1 - 0.92 * forget);
+        const qS = softmax(baseLogits.map(x => x * sScale));
+
+        const hT = entropy(pT);
+        const hS = entropy(qS);
+        const dKL = pT.reduce((acc, p, i) => acc + (p > 1e-12 ? p * Math.log(p / Math.max(1e-12, qS[i])) : 0), 0);
+
+        // Sigmoid recall gate driven by epistemic gap / shadow resonance: g = sigma(3.2 * dKL - 1.4)
+        const gateVal = 1 / (1 + Math.exp(-(3.4 * dKL - 1.35)));
+
+        container.querySelector('#l16_ht').textContent = `${hT.toFixed(2)} nat`;
+        container.querySelector('#l16_hs').textContent = `${hS.toFixed(2)} nat`;
+        container.querySelector('#l16_kl').textContent = dKL.toFixed(3);
+        container.querySelector('#l16_gate').textContent = gateVal.toFixed(2);
+
+        const barsEl = container.querySelector('#l16_bars');
+        barsEl.innerHTML = labels.map((lbl, i) => `
+          <div class="space-y-1">
+            <div class="flex justify-between text-[11px] font-mono">
+              <span class="${i === 0 ? 'text-white font-semibold' : 'text-slate-400'}">${lbl}</span>
+              <span>
+                <span class="text-cyan-300">Teacher: %${(pT[i]*100).toFixed(1)}</span>
+                <span class="text-slate-600 mx-1">|</span>
+                <span class="text-violet-300">Student: %${(qS[i]*100).toFixed(1)}</span>
+              </span>
+            </div>
+            <div class="grid grid-cols-1 gap-1">
+              <div class="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                <div class="h-full bg-cyan-400 transition-all duration-200" style="width:${(pT[i]*100).toFixed(1)}%"></div>
+              </div>
+              <div class="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                <div class="h-full bg-violet-400 transition-all duration-200" style="width:${(qS[i]*100).toFixed(1)}%"></div>
+              </div>
+            </div>
+          </div>
+        `).join('');
+
+        const banner = container.querySelector('#l16_gateBanner');
+        if (gateVal >= thresh) {
+          banner.className = 'p-4 rounded-xl border border-emerald-400/50 bg-emerald-500/15 text-emerald-100 text-xs sm:text-sm glow-emerald';
+          banner.innerHTML = `⚡ <strong>Alt-Sembolik Geri Çağırma Kapısı Ateşlendi (g = ${gateVal.toFixed(2)} ≥ ${thresh.toFixed(2)})!</strong><br/>Student matrisinde detay silinmiş olsa da gölge işaretçi rezonansı yakaladı: Model dışsal JSON / Tool Call üretmeden pasif arşivden <code>30sn</code> bilgisini sessizce çekip cümlesine devam ediyor.`;
+        } else {
+          banner.className = 'p-4 rounded-xl border border-cyan-500/30 bg-cyan-500/10 text-cyan-100 text-xs sm:text-sm';
+          banner.innerHTML = `✓ <strong>Doğrudan Parametrik Cevap (g = ${gateVal.toFixed(2)} &lt; ${thresh.toFixed(2)}):</strong><br/>KL farkı düşük; Student cevabı doğrudan <code>Dynamic LoRA</code> ağırlıklarından yüksek güvenle okuyor, pasif arşive gitmeye gerek yok.`;
+        }
+      }
+
+      tSharpSlider.addEventListener('input', update);
+      forgetSlider.addEventListener('input', update);
+      threshSlider.addEventListener('input', update);
+      update();
+    }
+
+    // ============================================================================
+    // 6. SIDEBAR DRAWER, MODAL, SEARCH & KEYBOARD CONTROLS
+    // ============================================================================
+    const sidebarEl = document.getElementById('sidebar');
+    const backdropEl = document.getElementById('sidebarBackdrop');
+    const mapModalEl = document.getElementById('mapModal');
+    const searchInputEl = document.getElementById('searchInput');
+    const clearSearchBtnEl = document.getElementById('clearSearchBtn');
+
+    function openMobileSidebar() {
+      sidebarEl.classList.remove('-translate-x-full');
+      backdropEl.classList.remove('hidden');
+    }
+
+    function closeMobileSidebar() {
+      sidebarEl.classList.add('-translate-x-full');
+      backdropEl.classList.add('hidden');
+    }
+
+    document.getElementById('mobileMenuBtn').addEventListener('click', () => {
+      if (sidebarEl.classList.contains('-translate-x-full')) {
+        openMobileSidebar();
+      } else {
+        closeMobileSidebar();
+      }
+    });
+    backdropEl.addEventListener('click', closeMobileSidebar);
+
+    // Walkthrough Prev / Next Buttons
+    document.getElementById('prevBtnTop').addEventListener('click', () => goToTerm(currentIndex - 1));
+    document.getElementById('prevBtnBottom').addEventListener('click', () => goToTerm(currentIndex - 1));
+    document.getElementById('nextBtnTop').addEventListener('click', () => goToTerm(currentIndex + 1));
+    document.getElementById('nextBtnBottom').addEventListener('click', () => goToTerm(currentIndex + 1));
+
+    // Toggle Read Checkbox
+    document.getElementById('toggleReadCheckbox').addEventListener('change', (e) => {
+      const termId = TERMS[currentIndex].id;
+      if (e.target.checked) {
+        visitedSet.add(termId);
+      } else {
+        visitedSet.delete(termId);
+      }
+      saveVisited();
+      updateProgressUI();
+      renderSidebar(searchInputEl.value);
+    });
+
+    // Reset Progress Button
+    document.getElementById('markAllResetBtn').addEventListener('click', () => {
+      visitedSet = new Set([TERMS[currentIndex].id]);
+      saveVisited();
+      document.getElementById('toggleReadCheckbox').checked = true;
+      updateProgressUI();
+      renderSidebar(searchInputEl.value);
+    });
+
+    // Live Sidebar Search
+    searchInputEl.addEventListener('input', () => {
+      const val = searchInputEl.value;
+      clearSearchBtnEl.classList.toggle('hidden', val.length === 0);
+      renderSidebar(val);
+    });
+
+    clearSearchBtnEl.addEventListener('click', () => {
+      searchInputEl.value = '';
+      clearSearchBtnEl.classList.add('hidden');
+      renderSidebar('');
+    });
+
+    // 16-Term Map Modal
+    document.getElementById('openMapModalBtn').addEventListener('click', () => {
+      renderOverviewModal();
+      mapModalEl.classList.remove('hidden');
+      mapModalEl.classList.add('flex');
+    });
+
+    document.getElementById('closeMapModalBtn').addEventListener('click', () => {
+      mapModalEl.classList.add('hidden');
+      mapModalEl.classList.remove('flex');
+    });
+
+    mapModalEl.addEventListener('click', (e) => {
+      if (e.target === mapModalEl) {
+        mapModalEl.classList.add('hidden');
+        mapModalEl.classList.remove('flex');
+      }
+    });
+
+    // Keyboard Navigation (Left / Right Arrows & Escape)
+    document.addEventListener('keydown', (e) => {
+      const tag = document.activeElement ? document.activeElement.tagName : '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA') {
+        if (e.key === 'Escape') document.activeElement.blur();
+        return;
+      }
+      if (e.key === 'ArrowLeft') {
+        goToTerm(currentIndex - 1);
+      } else if (e.key === 'ArrowRight') {
+        goToTerm(currentIndex + 1);
+      } else if (e.key === 'Escape') {
+        mapModalEl.classList.add('hidden');
+        mapModalEl.classList.remove('flex');
+        closeMobileSidebar();
+      }
+    });
+
+    // Initialize Application once DOM & Deferred KaTeX Script are Ready
+    function initAtlas() {
+      goToTerm(0);
+    }
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', initAtlas);
+    } else {
+      initAtlas();
+    }
+
+    window.addEventListener('load', () => {
+      // Ensure KaTeX formulas re-render cleanly if CDN finished loading after initial paint
+      if (window.katex) {
+        goToTerm(currentIndex);
+      }
+    });
+  </script>
+</body>
+</html>

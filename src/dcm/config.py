@@ -112,6 +112,12 @@ class WriterConfig:
     kv_atomic_temp_start: float = 0.20
     kv_atomic_temp_end: float = 0.05
     kv_atomic_match_threshold: float = 0.50
+    # Stage 3A: goal-conditioned SKIP/FREE/PIN write gate, V+Up pin partition, bounded tau
+    stage3a_write_gate: bool = False
+    stage3a_pin_quota_v: int = 16
+    stage3a_pin_quota_up: int = 4
+    kv_tau_max: float = 0.0  # 0.0 = legacy unbounded (B5); >0 (e.g. 20.0) clamps erase/update tau
+    kv_replace_logit_bce: bool = False  # True = FP32 logit-space BCE with exact src_id tracking
 
 
 @dataclass
@@ -223,6 +229,12 @@ class TrainConfig:
     calibrate_ema_chunks: int = 0
     strict_bf16_eval: bool = False
     bf16_roundtrip_train_after_step: int = 0
+    # Stage 3A training options (all default off for Stage 2B backwards compatibility)
+    lambda_write_gate: float = 0.0
+    grad_clip_pretrained: Optional[float] = None
+    grad_clip_importance: Optional[float] = None
+    grad_clip_conflict: Optional[float] = None
+    grad_clip_new_s2b: Optional[float] = None
 
 
 @dataclass

@@ -1,0 +1,1557 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>lorLLM Matematik Atlası</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Serif:wght@500;600&display=swap">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+<style>
+:root {
+  --bg: #f4f6f9;
+  --surface: #ffffff;
+  --ink: #18202f;
+  --muted: #5a6578;
+  --line: #d5dbe6;
+  --accent: #2747c7;
+  --accent-soft: #e6ebfb;
+  --llm: #0b6b58;
+  --llm-bg: #e4f4ef;
+  --lor: #6a3fb8;
+  --lor-bg: #f0eafb;
+  --warm: #c2410c;
+  --grid: rgba(39, 71, 199, 0.08);
+  --font-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-head: "IBM Plex Serif", Georgia, serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #11141b;
+    --surface: #191e28;
+    --ink: #e4e8f0;
+    --muted: #98a3b6;
+    --line: #2b3342;
+    --accent: #93a8ff;
+    --accent-soft: #232c4a;
+    --llm: #5fd0b5;
+    --llm-bg: #14302b;
+    --lor: #bfa2f5;
+    --lor-bg: #261f3b;
+    --warm: #fb923c;
+    --grid: rgba(147, 168, 255, 0.09);
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #11141b;
+  --surface: #191e28;
+  --ink: #e4e8f0;
+  --muted: #98a3b6;
+  --line: #2b3342;
+  --accent: #93a8ff;
+  --accent-soft: #232c4a;
+  --llm: #5fd0b5;
+  --llm-bg: #14302b;
+  --lor: #bfa2f5;
+  --lor-bg: #261f3b;
+  --warm: #fb923c;
+  --grid: rgba(147, 168, 255, 0.09);
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html { scroll-behavior: smooth; scroll-padding-top: 1rem; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 400 1rem/1.65 var(--font-body);
+}
+a { color: var(--accent); }
+code, .mono { font-family: var(--font-mono); font-size: 0.9em; }
+code { background: var(--accent-soft); padding: 0.05em 0.35em; border-radius: 0.25rem; }
+.shell {
+  display: grid;
+  grid-template-columns: 17.5rem minmax(0, 1fr);
+  gap: 2.75rem;
+  max-width: 76rem;
+  margin: 0 auto;
+  padding-block: 0 5rem;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+}
+.side {
+  position: sticky;
+  top: env(safe-area-inset-top, 0px);
+  align-self: start;
+  height: 100vh;
+  overflow-y: auto;
+  padding-block: 1.5rem;
+  font-size: 0.88rem;
+}
+.side summary {
+  font: 600 1.05rem/1.3 var(--font-head);
+  cursor: pointer;
+  list-style: none;
+}
+.side summary::-webkit-details-marker { display: none; }
+.side .progress { color: var(--muted); font-family: var(--font-mono); font-size: 0.75rem; margin: 0.35rem 0 0.9rem; }
+#q {
+  width: 100%;
+  padding: 0.5rem 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: 0.4rem;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+}
+#q:focus-visible, button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.toc h4 {
+  margin: 1.1rem 0 0.3rem;
+  font: 500 0.7rem/1.3 var(--font-mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.toc a {
+  display: flex;
+  gap: 0.5rem;
+  padding: 0.22rem 0.5rem;
+  border-radius: 0.3rem;
+  color: var(--ink);
+  text-decoration: none;
+}
+.toc a:hover { background: var(--accent-soft); }
+.toc a.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.toc a.done::after { content: "✓"; margin-left: auto; color: var(--llm); }
+main { min-width: 0; max-width: 46rem; padding-top: 2.5rem; counter-reset: term; }
+.masthead h1 { font: 600 2.3rem/1.15 var(--font-head); margin: 0 0 0.75rem; text-wrap: balance; }
+.masthead p { margin: 0 0 0.8rem; color: var(--muted); font-size: 1.05rem; }
+.legend { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.6rem; margin: 1.25rem 0 0; padding: 0; list-style: none; font-size: 0.88rem; }
+.legend li { border-radius: 0.5rem; padding: 0.7rem 0.85rem; }
+.legend b { display: block; font: 500 0.7rem/1.3 var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; margin-bottom: 0.25rem; }
+.legend .l-ex { background-color: var(--surface); border: 1px solid var(--line); }
+.legend .l-ex b { color: var(--accent); }
+.legend .l-llm { background: var(--llm-bg); }
+.legend .l-llm b { color: var(--llm); }
+.legend .l-lor { background: var(--lor-bg); }
+.legend .l-lor b { color: var(--lor); }
+.chapter { margin-top: 4rem; }
+.chapter > h2 { font: 600 1.75rem/1.2 var(--font-head); margin: 0 0 0.5rem; text-wrap: balance; }
+.chapter > h2 small { display: block; font: 500 0.72rem/1.4 var(--font-mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--accent); margin-bottom: 0.35rem; }
+.chapter > .lead { color: var(--muted); margin: 0 0 1rem; }
+.term { padding-block: 2rem 2.25rem; border-top: 1px solid var(--line); counter-increment: term; }
+.term h3 { font: 600 1.4rem/1.25 var(--font-head); margin: 0 0 0.6rem; text-wrap: balance; }
+.term h3::before { content: counter(term, decimal-leading-zero); display: block; font: 500 0.72rem/1.4 var(--font-mono); color: var(--muted); letter-spacing: 0.08em; }
+.term h3 span { font: 400 0.8rem/1 var(--font-mono); color: var(--muted); margin-left: 0.4rem; white-space: nowrap; }
+.gist { font-size: 1.08rem; margin: 0; }
+.fx { margin: 0.9rem 0 0; }
+.fx p { margin: 0; font-size: 0.9rem; color: var(--muted); }
+.ex, .llm, .lor { border-radius: 0.5rem; padding: 0.9rem 1.1rem 1rem; margin-top: 0.85rem; }
+.ex::before, .llm::before, .lor::before, .lab::before {
+  display: block;
+  font: 500 0.7rem/1.3 var(--font-mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  margin-bottom: 0.4rem;
+}
+.ex {
+  background-color: var(--surface);
+  background-image: linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 18px 18px;
+  border: 1px solid var(--line);
+}
+.ex::before { content: "Basit örnek"; color: var(--accent); }
+.llm { background: var(--llm-bg); }
+.llm::before { content: "LLM'de ne işe yarar"; color: var(--llm); }
+.lor { background: var(--lor-bg); }
+.lor::before { content: "lorLLM'de"; color: var(--lor); }
+.term p { margin: 0; }
+.term p + p, .term p + ul, .term ul + p { margin-top: 0.55rem; }
+.term ul { margin: 0; padding-left: 1.2rem; }
+.term li + li { margin-top: 0.25rem; }
+.katex { font-size: 1.04em; }
+.katex-display { margin: 0.55em 0; overflow-x: auto; overflow-y: hidden; padding-block: 0.15rem; }
+.lab { margin-top: 0.85rem; border: 1.5px dashed var(--accent); border-radius: 0.5rem; padding: 0.9rem 1.1rem 1.1rem; background: var(--surface); }
+.lab:empty { display: none; }
+.lab::before { content: "Kendin dene"; color: var(--accent); }
+.lab label { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.75rem; font-size: 0.9rem; margin-top: 0.5rem; }
+.lab label output { font-family: var(--font-mono); color: var(--accent); margin-left: auto; }
+.lab input[type="range"] { flex-basis: 100%; width: 100%; accent-color: var(--accent); }
+.lab .out { margin-top: 0.8rem; font-size: 0.93rem; display: grid; gap: 0.45rem; }
+.lab .num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.lab .ok { color: var(--llm); font-weight: 600; }
+.lab .bad { color: var(--warm); font-weight: 600; }
+.lab .btns { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.5rem; }
+.lab button, .mark {
+  font: 500 0.85rem/1 var(--font-body);
+  padding: 0.55rem 0.8rem;
+  border-radius: 0.4rem;
+  border: 1px solid var(--accent);
+  background: var(--surface);
+  color: var(--accent);
+  cursor: pointer;
+}
+.lab button:hover, .mark:hover { background: var(--accent-soft); }
+.lab button[aria-pressed="true"] { background: var(--accent); color: var(--surface); }
+.mark { margin-top: 1rem; border-color: var(--line); color: var(--muted); }
+.mark[aria-pressed="true"] { border-color: var(--llm); color: var(--llm); background: var(--llm-bg); }
+.bar { display: grid; grid-template-columns: minmax(0, 11rem) minmax(0, 1fr) 5.6rem; gap: 0.6rem; align-items: center; font-size: 0.86rem; }
+.bar i { display: block; height: 0.7rem; border-radius: 0.2rem; background: var(--accent); min-width: 1px; }
+.bar .track { background: var(--accent-soft); border-radius: 0.2rem; overflow: hidden; }
+.bar.alt i { background: var(--warm); }
+.bar .num { text-align: right; white-space: nowrap; }
+.mx { display: inline-grid; grid-template-columns: repeat(2, auto); gap: 0.1rem 0.9rem; padding: 0.15rem 0.6rem; border-left: 2px solid var(--ink); border-right: 2px solid var(--ink); border-radius: 0.5rem; vertical-align: middle; font-family: var(--font-mono); font-variant-numeric: tabular-nums; text-align: right; }
+.plot { width: 100%; max-width: 20rem; height: auto; display: block; }
+.plot .axis { stroke: var(--line); stroke-width: 1; fill: none; }
+.plot .va { stroke: var(--accent); stroke-width: 3; fill: none; }
+.plot .vb { stroke: var(--warm); stroke-width: 3; fill: none; }
+.plot .pa { fill: var(--accent); }
+.plot .pb { fill: var(--warm); }
+.plot text { fill: var(--muted); font: 500 11px var(--font-mono); }
+.plot .curve { stroke: var(--muted); stroke-width: 1.5; fill: none; }
+.chips { display: flex; flex-wrap: wrap; gap: 0.3rem; }
+.chips span { font-family: var(--font-mono); font-size: 0.82rem; padding: 0.15rem 0.45rem; border-radius: 0.25rem; background: var(--accent-soft); }
+.tablewrap { overflow-x: auto; margin-top: 1rem; }
+.sym { border-collapse: collapse; width: 100%; font-size: 0.93rem; }
+.sym th { text-align: left; font: 500 0.7rem/1.3 var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); padding: 0.4rem 0.75rem 0.4rem 0; border-bottom: 1px solid var(--line); }
+.sym td { padding: 0.45rem 0.75rem 0.45rem 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+.sym td:first-child { white-space: nowrap; }
+.run { background: var(--surface); border: 1px solid var(--line); border-radius: 0.5rem; padding: 1rem 1.1rem; margin: 1rem 0 0; }
+.run p { margin: 0; }
+.run p + p { margin-top: 0.5rem; }
+footer { margin-top: 4rem; padding-top: 1.5rem; border-top: 1px solid var(--line); color: var(--muted); font-size: 0.88rem; }
+@media (max-width: 60rem) {
+  .shell { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .side { position: static; height: auto; overflow: visible; padding-block: 1rem 0; border-bottom: 1px solid var(--line); padding-bottom: 1rem; }
+  main { padding-top: 1.75rem; }
+  .masthead h1 { font-size: 1.8rem; }
+  .legend { grid-template-columns: minmax(0, 1fr); }
+  .bar { grid-template-columns: minmax(0, 6.5rem) minmax(0, 1fr) 5.6rem; }
+}
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+<div class="shell">
+<aside class="side">
+  <details id="tocbox" open>
+    <summary>İçindekiler</summary>
+    <p class="progress" id="progress"></p>
+    <input id="q" type="search" placeholder="Terim ara: gram, softmax, rank…" aria-label="Terim ara">
+    <nav class="toc" id="toc" aria-label="Terimler"></nav>
+  </details>
+</aside>
+<main>
+<header class="masthead">
+  <h1>lorLLM Matematik Atlası</h1>
+  <p>lorLLM belgelerinde geçen bütün matematik terimleri, sıfırdan. Terimler birbirinin üstüne kurulacak şekilde sıralandı: vektörden başlayıp hafıza matrisine kadar gidiyor. Baştan sona okursan hiçbir terim, kendinden önce anlatılmamış bir şeye dayanmaz.</p>
+  <p>Her terim aynı üç adımla anlatılıyor:</p>
+  <ul class="legend">
+    <li class="l-ex"><b>Basit örnek</b>Kâğıt kalemle hesaplayabileceğin küçük sayılarla terimin kendisi.</li>
+    <li class="l-llm"><b>LLM'de ne işe yarar</b>Aynı şeyin bir dil modelinin içinde nerede durduğu ve neden gerektiği.</li>
+    <li class="l-lor"><b>lorLLM'de</b>Senin projende tam olarak nerede kullanıldığı ya da planlandığı.</li>
+  </ul>
+</header>
+
+<section class="chapter" id="b0">
+  <h2><small>Başlamadan önce</small>Formül okuma kılavuzu</h2>
+  <p class="lead">Formüllerin çoğu korkutucu göründüğü için değil, alfabesi bilinmediği için okunamıyor. Aşağıdaki tablo o alfabe. Bir formülde takıldığında buraya dön.</p>
+  <div class="tablewrap">
+  <table class="sym">
+    <thead><tr><th>Yazım</th><th>Nasıl okunur, ne demek</th></tr></thead>
+    <tbody>
+      <tr><td>\(x,\ k,\ v\)</td><td>Küçük harf: bir <a href="#vektor">vektör</a> (sayı listesi).</td></tr>
+      <tr><td>\(W,\ M,\ A,\ B\)</td><td>Büyük harf: bir <a href="#matris">matris</a> (sayı tablosu).</td></tr>
+      <tr><td>\(\mathbb{R}^{d}\)</td><td>"d tane gerçek sayıdan oluşan vektör". \(x \in \mathbb{R}^{3}\): x üç sayılık bir vektör.</td></tr>
+      <tr><td>\(\mathbb{R}^{m \times n}\)</td><td>"m satır, n sütunlu matris". Önce satır, sonra sütun.</td></tr>
+      <tr><td>\(\in\)</td><td>"türündendir, içindedir".</td></tr>
+      <tr><td>\(x_i,\ k_i\)</td><td>Alt indis i: "i'inci olan". \(k_2\): ikinci anahtar.</td></tr>
+      <tr><td>\(M_t,\ x_t\)</td><td>Alt indis t: zaman adımı. \(M_t\): t'inci mesajdan sonraki hafıza, \(M_{t-1}\): bir önceki hali.</td></tr>
+      <tr><td>\(k^\T\)</td><td><a href="#transpoz">Transpoz</a>: dik duran vektörün yatırılmış hali.</td></tr>
+      <tr><td>\(\sum_{i=1}^{n}\)</td><td>"i, 1'den n'ye kadar giderken hepsini topla". \(\sum_{i=1}^{3} i = 1+2+3 = 6\).</td></tr>
+      <tr><td>\(\prod\)</td><td>Aynısının çarpma hali: "hepsini çarp".</td></tr>
+      <tr><td>\(\|x\|\)</td><td><a href="#norm">Norm</a>: vektörün uzunluğu.</td></tr>
+      <tr><td>\(\Delta W\)</td><td>Delta: "fark, değişim". \(\Delta W\), W'nin üstüne eklenen değişiklik matrisi.</td></tr>
+      <tr><td>\(\hat{v}\)</td><td>Şapka: "tahmin edilen". \(v\) gerçek değer, \(\hat{v}\) modelin tahmini.</td></tr>
+      <tr><td>\(\tilde{K}\)</td><td>Tilde: "düzeltilmiş, işlenmiş hali".</td></tr>
+      <tr><td>\(W^{*}\)</td><td>Yıldız: "en iyisi, aranan çözüm".</td></tr>
+      <tr><td>\(A^{-1},\ K^{+}\)</td><td><a href="#birim-ters">Ters</a> ve <a href="#sozde-ters">sözde-ters</a>: yapılan işlemi geri alan matris.</td></tr>
+      <tr><td>\(\approx,\ \propto\)</td><td>"Yaklaşık eşit" ve "orantılı" (biri iki katına çıkarsa öbürü de çıkar).</td></tr>
+      <tr><td>\(\ll,\ \gg\)</td><td>"Çok daha küçük", "çok daha büyük". \(r \ll d\): r, d'nin yanında ufacık.</td></tr>
+      <tr><td>\(\arg\min_{M} f(M)\)</td><td>"f'yi en küçük yapan M". Sonucun kendisini değil, o sonucu veren girdiyi ister.</td></tr>
+      <tr><td>\(\partial,\ \nabla\)</td><td><a href="#gradyan">Türev ve gradyan</a>: "şunu azıcık değiştirirsem bu ne kadar değişir".</td></tr>
+      <tr><td>\(\odot\)</td><td>Eleman eleman çarpma: \((2, 3) \odot (4, 5) = (8, 15)\).</td></tr>
+      <tr><td>\(\mathcal{O}(\cdot)\)</td><td><a href="#buyuk-o">Büyük-O</a>: maliyetin büyüme hızı.</td></tr>
+      <tr><td>\(\sigma,\ \eta,\ \lambda\)</td><td>Yunan harfleri sadece isimdir. Bu sayfada \(\sigma\): <a href="#sigmoid">sigmoid</a>, \(\eta\): <a href="#gradyan-inisi">öğrenme oranı</a>, \(\lambda\): <a href="#ridge">emniyet payı</a>, \(\alpha, \beta\): 0 ile 1 arası ayar katsayıları, \(\theta\): bir açı ya da eğitilen parametrelerin tamamı.</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section class="chapter" id="b1">
+  <h2><small>Bölüm 1</small>Sayıdan matrise: doğrusal cebir alfabesi</h2>
+  <p class="lead">Bir dil modelinin içinde olup biten her şey vektörleri matrislerle çarpmaktan ibaret. Geri kalan her terim bu bölümdeki on bir parçadan kurulur.</p>
+
+  <article class="term" id="vektor">
+    <h3>Vektör <span>vector</span></h3>
+    <p class="gist">Sıralı bir sayı listesi. Çizersen, sıfır noktasından o koordinata uzanan bir ok.</p>
+    <div class="ex">
+      <p>Bir evi (oda sayısı, metrekare, yaş) diye yazarsan \((3, 120, 5)\) üç boyutlu bir vektördür. İki sayılık \((3, 4)\) vektörünü kâğıda çizebilirsin: 3 birim sağa, 4 birim yukarı giden ok.</p>
+      <p>"Boyut" sadece listede kaç sayı olduğudur. 1024 boyutlu vektör, 1024 sayılık bir liste demek; çizemezsin ama kuralları 2 boyutludakiyle aynıdır.</p>
+    </div>
+    <div class="llm">
+      <p>Model kelimelerle değil vektörlerle çalışır. Her <a href="#token">token</a> \(d\) sayılık bir vektöre çevrilir; Qwen3-0.6B'de \(d = 1024\). Anlam, bu uzaydaki konumdur: "kedi" ile "köpek" vektörleri birbirine yakın, "kedi" ile "fatura" uzak düşer.</p>
+    </div>
+    <div class="lor">
+      <p>Belgelerdeki \(x\) (girdi), \(k\) (anahtar), \(v\) (değer), \(e\) (hata) harflerinin hepsi birer vektör.</p>
+    </div>
+  </article>
+
+  <article class="term" id="matris">
+    <h3>Matris <span>matrix</span></h3>
+    <p class="gist">Satır ve sütunlara dizilmiş sayı tablosu. Daha kullanışlı bakış: bir vektörü alıp başka bir vektöre çeviren makine.</p>
+    <div class="ex">
+      <p>\(W = \mm{2}{0}{1}{3}\) iki satırlı, iki sütunlu bir matristir; "2×2" diye okunur ve \(W \in \mathbb{R}^{2 \times 2}\) diye yazılır. İçinde 4 sayı var. 1024×1024'lük bir matriste 1 048 576 sayı olur.</p>
+    </div>
+    <div class="llm">
+      <p>Modelin bildiği her şey matrislerin içindeki sayılarda durur. Bu sayıların her birine <b>parametre</b> ya da <b>ağırlık</b> denir. "0.6B model" demek, toplam yaklaşık 600 milyon sayı demek. Eğitim, bu sayıları ayarlama işidir.</p>
+    </div>
+    <div class="lor">
+      <p>Sohbetin hafızası da bir matris: \(\Delta W\). Projenin adındaki "Dynamic Context Matrix" tam olarak bu.</p>
+    </div>
+  </article>
+
+  <article class="term" id="matvec">
+    <h3>Matris–vektör çarpımı <span>Wx</span></h3>
+    <p class="gist">Matrisin her satırını vektörle "çarp ve topla". Her satırdan bir sayı çıkar; bu sayılar yeni vektörü oluşturur.</p>
+    <div class="ex">
+      <p>\(W = \mm{2}{0}{1}{3}\) ve \(x = (1, 2)\) olsun.</p>
+      <ul>
+        <li>Birinci satır: \(2 \cdot 1 + 0 \cdot 2 = 2\)</li>
+        <li>İkinci satır: \(1 \cdot 1 + 3 \cdot 2 = 7\)</li>
+      </ul>
+      <p>Sonuç: \(Wx = (2, 7)\). Makineye \((1, 2)\) girdi, \((2, 7)\) çıktı.</p>
+    </div>
+    <div class="llm">
+      <p>Bir katmanın temel işi \(y = Wx\) hesabıdır: token vektörü girer, dönüştürülmüş vektör çıkar. Model bir cevap üretirken bu işlemi milyonlarca kez yapar. GPU'ların işi de budur.</p>
+    </div>
+    <div class="lor">
+      <p>Hafızadan okuma tam olarak bu çarpımdır: \(\Delta W \cdot x\). Ayrı bir "arama" adımı yok; okuma, modelin zaten yaptığı çarpımın içine gömülü.</p>
+    </div>
+  </article>
+
+  <article class="term" id="transpoz">
+    <h3>Transpoz <span>transpose, ᵀ</span></h3>
+    <p class="gist">Satırlarla sütunların yer değiştirmesi. Vektör için: dik duran listeyi yatırmak.</p>
+    <div class="ex">
+      <p>\(k = \cv{1}{2}\) dik (sütun) vektördür. \(k^\T = \rv{1}{2}\) aynı sayıların yatık (satır) hali.</p>
+      <p>Matris için: \(\mm{1}{2}{3}{4}^{\T} = \mm{1}{3}{2}{4}\). Birinci satır birinci sütun oldu.</p>
+    </div>
+    <div class="llm">
+      <p>Formüllerdeki \(q^\T k\) ya da \(v k^\T\) yazımları bu yüzden var, çünkü sıra sonucu değiştirir: yatık × dik tek bir sayı verir (<a href="#ic-carpim">iç çarpım</a>), dik × yatık ise koca bir matris verir (<a href="#dis-carpim">dış çarpım</a>). ᵀ işaretinin yerine bakarak hangisi olduğunu anlarsın.</p>
+    </div>
+  </article>
+
+  <article class="term" id="ic-carpim">
+    <h3>İç çarpım <span>dot product</span></h3>
+    <p class="gist">İki vektörün karşılıklı elemanlarını çarpıp toplamak. Sonuç tek bir sayıdır ve şunu ölçer: bu iki vektör ne kadar aynı yöne bakıyor?</p>
+    <div class="fx">\[a^\T b = a_1 b_1 + a_2 b_2 + \dots + a_d b_d\]</div>
+    <div class="ex">
+      <p>\((1, 2) \cdot (3, 4) = 1 \cdot 3 + 2 \cdot 4 = 11\)</p>
+      <p>\((1, 0) \cdot (0, 1) = 0\). Biri sağa, biri yukarı bakıyor; ortak yönleri yok.</p>
+      <p>\((1, 0) \cdot (-1, 0) = -1\). Zıt yönler negatif verir.</p>
+    </div>
+    <div class="lab" data-lab="dot"></div>
+    <div class="llm">
+      <p>Modelin "benzerlik ölçme" aleti budur ve iki kritik yerde kullanılır. <a href="#dikkat">Dikkat</a> mekanizmasında sorgu ile her anahtarın iç çarpımı "bu geçmiş token şu anki soruyla ne kadar ilgili" skorunu verir. Çıkışta ise son gizli vektör ile sözlükteki her tokenın vektörünün iç çarpımı o tokenın ham skorunu (logit) verir.</p>
+    </div>
+    <div class="lor">
+      <p>\(z = Ax\) hesabındaki her satır bir iç çarpımdır: "şu anki girdi, hafızadaki i'inci anahtara ne kadar benziyor?"</p>
+    </div>
+  </article>
+
+  <article class="term" id="norm">
+    <h3>Norm ve kosinüs benzerliği <span>norm, cosine similarity</span></h3>
+    <p class="gist">Norm, vektörün uzunluğudur. Kosinüs benzerliği, uzunlukları yok sayıp sadece yönleri karşılaştıran iç çarpımdır.</p>
+    <div class="fx">\[\|x\| = \sqrt{x_1^2 + \dots + x_d^2} \qquad\qquad a^\T b = \|a\|\,\|b\|\cos\theta\]
+      <p>İkinci formülün okunuşu: iç çarpım = iki uzunluğun çarpımı × aradaki açının kosinüsü.</p></div>
+    <div class="ex">
+      <p>\(\|(3, 4)\| = \sqrt{9 + 16} = 5\). Vektörü kendi uzunluğuna bölersen <b>birim vektör</b> elde edersin: \((3, 4) / 5 = (0.6, 0.8)\), uzunluğu tam 1.</p>
+      <p>İki birim vektörün iç çarpımı doğrudan kosinüstür: \((1, 0) \cdot (0.6, 0.8) = 0.6\), yani aralarındaki açı yaklaşık 53°. Kosinüs 1 ise aynı yön, 0 ise dik, −1 ise zıt.</p>
+    </div>
+    <div class="llm">
+      <p>Vektörlerin boyu katmandan katmana kontrolsüz büyürse hesap taşar; bu yüzden her blokta bir normalizasyon adımı (LayerNorm, RMSNorm) vektörü makul uzunluğa çeker. Anlam araması yapan sistemlerde (embedding araması, RAG) "en benzer metin" kosinüsle bulunur.</p>
+    </div>
+    <div class="lor">
+      <p>Anahtarlar hafızaya yazılmadan önce birim uzunluğa getirilir (<code>memory_writer.py</code> içinde <code>k_unit = F.normalize(...)</code>). Böylece iki anahtarın iç çarpımı doğrudan "ne kadar benziyorlar" sorusunun cevabı olur.</p>
+    </div>
+  </article>
+
+  <article class="term" id="diklik">
+    <h3>Diklik <span>orthogonality</span></h3>
+    <p class="gist">İç çarpımı 0 olan iki vektör diktir. Dik olmak "birbirinden tamamen bağımsız" demektir: birinin yönünde ilerlemek öbürünün yönünde seni bir milim oynatmaz.</p>
+    <div class="ex">
+      <p>\((1, 0) \cdot (0, 1) = 0\) ve \((1, 1) \cdot (1, -1) = 1 - 1 = 0\). İkisi de dik çift.</p>
+      <p>2 boyutta en fazla 2, d boyutta en fazla d tane karşılıklı dik yön vardır. Birbirine dik ve uzunluğu 1 olan vektörlere <b>ortonormal</b> denir.</p>
+    </div>
+    <div class="llm">
+      <p>Model birbirinden bağımsız özellikleri (metnin dili, konusu, tonu) elinden geldiğince dik yönlere yerleştirir ki birini değiştirmek öbürünü bozmasın. 1024 boyutlu uzayda rastgele seçilmiş iki vektör zaten neredeyse diktir; çok sayıda kavramın aynı vektöre sığabilmesinin nedeni bu.</p>
+    </div>
+    <div class="lor">
+      <p>Hafızadaki anahtarlar birbirine dikse bilgiler karışmaz, dik değilse karışır. <a href="#girisim">Girişim</a>, <a href="#gram">Gram matrisi</a> ve <a href="#beyazlatma">beyazlatma</a> terimlerinin hepsi bu tek cümlenin sonucudur.</p>
+    </div>
+  </article>
+
+  <article class="term" id="dis-carpim">
+    <h3>Dış çarpım <span>outer product</span></h3>
+    <p class="gist">Dik vektör × yatık vektör. İç çarpımın tersine tek sayı değil, bir matris üretir. Bu matris tek bir kuralı saklar: "k gelirse v ver".</p>
+    <div class="ex">
+      <p>\(v = (5, 1)\), \(k = (1, 0)\) olsun. v'nin her elemanını k'nin her elemanıyla çarpıp tabloya diz:</p>
+      <p>\[v k^\T = \cv{5}{1}\rv{1}{0} = \mm{5}{0}{1}{0}\]</p>
+      <p>Şimdi bu matrisi k ile çarp: \(\mm{5}{0}{1}{0}\cv{1}{0} = (5, 1)\). v geri çıktı. Dik bir vektörle, \((0, 1)\) ile çarp: \((0, 0)\). Hiçbir şey çıkmadı. Matris yalnızca kendi anahtarına cevap veriyor.</p>
+    </div>
+    <div class="llm">
+      <p>Bir ağırlık matrisine "şunu görünce bunu üret" kuralı eklemenin en küçük birimidir. Eğitimde tek bir örnek için bir katmanın aldığı güncelleme de bir dış çarpımdır (hata vektörü × girdi vektörüᵀ). Eğitilmiş bir modeldeki tek bir olguyu değiştiren "model düzenleme" yöntemleri de matrise böyle yazar.</p>
+    </div>
+    <div class="lor">
+      <p>Hafızaya yazmanın temel hareketi: her (anahtar, değer) çifti için bir \(v k^\T\). Belgelerdeki \(e_t k_t^\T\) ve \(v_t k_t^\T\) ifadelerinin hepsi dış çarpım.</p>
+    </div>
+  </article>
+
+  <article class="term" id="birim-ters">
+    <h3>Birim matris ve ters matris <span>identity, inverse</span></h3>
+    <p class="gist">Birim matris \(I\), çarptığı vektörü hiç değiştirmeyen matristir; sayılardaki 1'in karşılığı. Ters matris \(A^{-1}\), A'nın yaptığını geri alan matristir; sayılardaki 1/a'nın karşılığı.</p>
+    <div class="ex">
+      <p>\(I = \mm{1}{0}{0}{1}\) ve \(I \cdot (3, 4) = (3, 4)\).</p>
+      <p>\(A = \mm{2}{0}{0}{4}\) birinci sayıyı 2, ikinciyi 4 ile çarpar. Tersi \(A^{-1} = \mm{0.5}{0}{0}{0.25}\) geri böler. İkisini art arda uygularsan hiçbir şey olmamış gibi olur: \(A^{-1}A = I\).</p>
+      <p>Her matrisin tersi yoktur. \(\mm{1}{2}{2}{4}\) iki satırı da aynı yönü gösterdiği için bilgiyi ezer; ezilen bilgi geri getirilemez.</p>
+    </div>
+    <div class="llm">
+      <p>"Bu girdilere şu çıktıları verecek ağırlık ne olmalı?" türü denklemleri tek adımda çözmek için gerekir. Pratikte ters matris açıkça hesaplanmaz; kütüphaneye "şu denklemi çöz" (<code>solve</code>) denir, sayısal olarak daha güvenlidir.</p>
+    </div>
+    <div class="lor">
+      <p>Anahtarların birbirine karışmasını geri almak için <a href="#gram">Gram matrisinin</a> tersi gerekir; kodda bu <code>torch.linalg.solve(gram + ridge * eye, k_unit)</code> satırıdır.</p>
+    </div>
+  </article>
+
+  <article class="term" id="rank">
+    <h3>Rank <span>rank</span></h3>
+    <p class="gist">Bir matrisin gerçekten kullandığı bağımsız yön sayısı. Tablo ne kadar büyük olursa olsun, içindeki "özgün bilgi" rank kadardır.</p>
+    <div class="ex">
+      <p>\(\mm{1}{2}{2}{4}\): ikinci satır birincinin 2 katı, yeni bir şey söylemiyor. Rank 1. Bu matrisi hangi vektörle çarparsan çarp, sonuç hep \((1, 2)\) doğrultusunda çıkar.</p>
+      <p>\(\mm{1}{0}{0}{1}\): iki satır birbirinden bağımsız. Rank 2.</p>
+      <p>Tek bir <a href="#dis-carpim">dış çarpım</a> \(v k^\T\) her zaman rank 1'dir. r tane dış çarpımın toplamı en fazla rank r olur.</p>
+    </div>
+    <div class="llm">
+      <p>Eğitilmiş büyük bir modele sonradan yapılan anlamlı değişikliklerin çoğu düşük ranklıdır: 1024×1024'lük bir matrisi yeni bir göreve uyarlamak için 1024 bağımsız yön gerekmez, 8-64 tanesi yeter. <a href="#lora">LoRA</a> bu gözlem üzerine kurulu.</p>
+    </div>
+    <div class="lor">
+      <p>Config'teki <code>dynamic_rank: 32</code>, hafıza matrisinin katman başına en fazla 32 bağımsız "anahtar → değer" yönü taşıyabileceğini söyler. Rank'ı hafıza yuvası sayısı gibi düşünebilirsin. <code>Phase 0</code> deneyi "bu kadar yuva bu kadar bilgiyi taşıyabiliyor mu" sorusunun üst sınırını ölçer.</p>
+    </div>
+  </article>
+
+  <article class="term" id="izdusum">
+    <h3>İzdüşüm <span>projection</span></h3>
+    <p class="gist">Bir vektörün belli bir yöne düşen gölgesi. Vektörü ikiye ayırır: "o yöndeki kısım" ve "geri kalan".</p>
+    <div class="fx">\[\underbrace{k k^\T x}_{\text{gölge}} \qquad\qquad \underbrace{(I - k k^\T)\,x}_{\text{geri kalan}} \qquad (\|k\| = 1)\]</div>
+    <div class="ex">
+      <p>\(x = (3, 4)\) ve yön \(k = (1, 0)\) olsun. x'in k yönündeki miktarı \(k^\T x = 3\). Gölge: \(3 \cdot (1, 0) = (3, 0)\). Geri kalan: \((0, 4)\).</p>
+      <p>Aynısı matrisle: \(k k^\T = \mm{1}{0}{0}{0}\) gölgeyi verir. \(I - k k^\T = \mm{0}{0}{0}{1}\) ise o yönü siler, gerisine dokunmaz.</p>
+    </div>
+    <div class="llm">
+      <p>Gizli vektörün içinden belli bir kavramı okumak ya da silmek izdüşümle yapılır. Örneğin yorumlanabilirlik çalışmalarında "ret etme yönü" bulunup vektörden çıkarıldığında modelin davranışı değişir.</p>
+    </div>
+    <div class="lor">
+      <p>Eski bir bilgiyi hafızadan silmenin matematiği \((I - \beta k k^\T)\) çarpanıdır: hafızanın yalnızca o anahtar yönündeki içeriğini kazır, diğer bilgilere dokunmaz. Ayrıntısı <a href="#sil-yaz">sil ve yaz</a> teriminde.</p>
+    </div>
+  </article>
+</section>
+
+<section class="chapter" id="b2">
+  <h2><small>Bölüm 2</small>Skordan olasılığa</h2>
+  <p class="lead">Matris çarpımları ham skorlar üretir. Model bir karar verecekse bu skorların "yüzde kaç eminim" diline çevrilmesi gerekir. Bu bölüm o çevirinin araçları ve emin olma derecesini ölçen iki sayı: entropi ve KL.</p>
+
+  <article class="term" id="exp-log">
+    <h3>Üstel ve logaritma <span>exp, log</span></h3>
+    <p class="gist">\(\exp(x) = e^x\) her sayıyı pozitife çevirir ve farkları büyütür (\(e \approx 2.72\)). Logaritma bunun tersidir: çok küçük ya da çok büyük sayıları yönetilebilir aralığa çeker.</p>
+    <div class="ex">
+      <p>\(e^{0} = 1\), \(e^{1} \approx 2.72\), \(e^{2} \approx 7.39\), \(e^{-2} \approx 0.14\). Girdi 1 arttığında sonuç 2.72 katına çıkıyor; girdi negatif olsa bile sonuç asla sıfırın altına inmiyor.</p>
+      <p>Tersi: \(\ln(1) = 0\), \(\ln(0.5) \approx -0.69\), \(\ln(0.1) \approx -2.30\), \(\ln(0.000001) \approx -13.8\).</p>
+    </div>
+    <div class="llm">
+      <p>exp, <a href="#softmax">softmax</a>'in içinde ham skorları pozitif paylara çevirir. log ise <a href="#kayip">kayıp fonksiyonunda</a> çalışır: modelin doğru cevaba verdiği olasılık ne kadar küçükse ceza o kadar büyür.</p>
+    </div>
+  </article>
+
+  <article class="term" id="dagilim">
+    <h3>Olasılık dağılımı <span>probability distribution</span></h3>
+    <p class="gist">Her seçeneğe 0 ile 1 arasında bir pay veren ve payların toplamı tam 1 olan liste. Bir pasta ve dilimleri.</p>
+    <div class="ex">
+      <p>Yarın hava: güneşli 0.7, yağmurlu 0.2, karlı 0.1. Toplam 1. Belgelerde dağılımlar \(P\) ve \(Q\) harfleriyle, tek bir seçeneğin payı \(P(y)\) diye gösterilir.</p>
+    </div>
+    <div class="llm">
+      <p>Modelin çıktısı bir kelime değil, sözlükteki her token için bir olasılıktır; Qwen3'te yaklaşık 150 bin tokenlık bir dağılım. "Türkiye'nin başkenti" girdisinden sonra pastanın büyük dilimi "Ankara"ya düşer. Metin üretmek, her adımda bu pastadan bir dilim seçmektir.</p>
+    </div>
+    <div class="lor">
+      <p>Eğitimde iki model karşılaştırılırken karşılaştırılan şey ürettikleri kelimeler değil, bu dağılımların kendisidir.</p>
+    </div>
+  </article>
+
+  <article class="term" id="softmax">
+    <h3>Softmax <span>softmax</span></h3>
+    <p class="gist">Herhangi bir skor listesini olasılık dağılımına çeviren fonksiyon. Tarifi iki adım: her skora exp uygula, sonra hepsini toplamlarına böl.</p>
+    <div class="fx">\[\text{softmax}(z)_i = \frac{e^{z_i}}{\sum_{j} e^{z_j}}\]
+      <p>Okunuşu: i'inci seçeneğin payı = kendi üsteli ÷ bütün üstellerin toplamı.</p></div>
+    <div class="ex">
+      <p>Skorlar \((2, 1, 0)\) olsun.</p>
+      <ul>
+        <li>exp uygula: \((7.39,\ 2.72,\ 1.00)\). Toplam 11.11.</li>
+        <li>Toplama böl: \((0.67,\ 0.24,\ 0.09)\).</li>
+      </ul>
+      <p>İki şeye dikkat: en yüksek skor pastanın çoğunu alır, ama hiç kimse tam sıfır almaz. Ve pasta sabittir; birinin payı ancak başkasından alınarak artar.</p>
+    </div>
+    <div class="llm">
+      <p>İki yerde çalışır. <a href="#dikkat">Dikkatte</a>: "geçmişteki hangi tokena ne kadar bakayım?" Çıkışta: "sıradaki token hangisi olsun?" Kullandığın "temperature" ayarı, skorları softmax'ten önce bir sayıya bölmekten ibarettir: küçük sıcaklık dağılımı sivriltir, büyük sıcaklık yayar.</p>
+    </div>
+    <div class="lor">
+      <p>Pastanın sabit olması projenin çıkış noktalarından biri: bağlamda duran her gereksiz token, işe yarayan bilgiden pay çalar. Buna <a href="#zehirlenme">bağlam zehirlenmesi</a> deniyor.</p>
+    </div>
+  </article>
+
+  <article class="term" id="sigmoid">
+    <h3>Sigmoid <span>σ</span></h3>
+    <p class="gist">Tek bir sayıyı 0 ile 1 arasına sıkıştıran S biçimli fonksiyon. Yumuşak bir aç/kapa düğmesi gibi kullanılır.</p>
+    <div class="fx">\[\sigma(x) = \frac{1}{1 + e^{-x}}\]</div>
+    <div class="ex">
+      <p>\(\sigma(0) = 0.5\), \(\sigma(2) \approx 0.88\), \(\sigma(-2) \approx 0.12\), \(\sigma(6) \approx 0.998\). Büyük pozitif girdi 1'e, büyük negatif girdi 0'a yapışır.</p>
+    </div>
+    <div class="llm">
+      <p>Bir sinyalin ne kadarının geçeceğine karar veren her "kapı" (gate) sigmoid'dir: sinyali 0 ile 1 arasında bir sayıyla çarparsın. 0.9 ise çoğu geçer, 0.1 ise çoğu kesilir.</p>
+    </div>
+    <div class="lor">
+      <p>Yazıcıdaki <code>gate_A</code> ve <code>gate_B</code> sigmoid'dir: eski hafızanın ne kadarının korunacağına karar verirler. Planlanan <a href="#recall">geri çağırma kapısı</a> da bir sigmoid.</p>
+    </div>
+  </article>
+
+  <article class="term" id="aktivasyon">
+    <h3>Aktivasyon fonksiyonu <span>ReLU, Swish</span></h3>
+    <p class="gist">Katmanların arasına konan küçük bükme işlemi. O olmasa art arda yüz matris çarpımı tek bir matris çarpımına eşit olurdu ve model yalnızca düz çizgiler çizebilirdi.</p>
+    <div class="ex">
+      <p>ReLU, negatifleri sıfırlar: \(\text{ReLU}(-2) = 0\), \(\text{ReLU}(3) = 3\).</p>
+      <p>Swish (diğer adı SiLU) sayıyı kendi sigmoid'iyle çarpar: \(\text{Swish}(x) = x \cdot \sigma(x)\). \(\text{Swish}(3) \approx 2.86\), \(\text{Swish}(-2) \approx -0.24\). ReLU'nun köşesi yuvarlatılmış hali.</p>
+    </div>
+    <div class="llm">
+      <p>Her MLP bloğunda bulunur. Qwen3, Swish'i bir kapı düzeniyle birleştiren <a href="#swiglu">SwiGLU</a> kullanır.</p>
+    </div>
+  </article>
+
+  <article class="term" id="entropi">
+    <h3>Entropi <span>entropy, H(P)</span></h3>
+    <p class="gist">Bir dağılımın ne kadar kararsız olduğunu ölçen tek sayı. Birimi bit. Dağılım sivriyse düşük, yayvansa yüksek çıkar.</p>
+    <div class="fx">\[H(P) = -\sum_{y} P(y)\,\log_2 P(y)\]</div>
+    <div class="ex">
+      <ul>
+        <li>Adil yazı-tura \((0.5, 0.5)\): 1 bit. Tam bir evet/hayır sorusu kadar belirsizlik.</li>
+        <li>Hileli para \((0.9, 0.1)\): 0.47 bit. Sonucu çoğunlukla tahmin edebiliyorsun.</li>
+        <li>Kesin sonuç \((1, 0)\): 0 bit. Belirsizlik yok.</li>
+        <li>Dört eşit seçenek: 2 bit.</li>
+      </ul>
+    </div>
+    <div class="llm">
+      <p>Modelin sıradaki token konusunda ne kadar emin olduğunu gösterir. Sivri dağılım "biliyorum", yayvan dağılım "emin değilim" demektir. Aynı sayı bilginin miktarını da ölçer: bir içerik ne kadar tahmin edilemezse saklamak o kadar bit ister.</p>
+    </div>
+    <div class="lor">
+      <p>İki yerde geçiyor. Birincisi: hafızası eksik kalan model cevapta kararsızlaşır, entropisi yükselir; bu "bir şeyi unuttum" sinyalinin ham maddesi. İkincisi: <a href="#kapasite">hafıza kapasitesi</a>; rastgele bir API anahtarı çok bit ister, "backend Python olsun" kararı çok az.</p>
+    </div>
+  </article>
+
+  <article class="term" id="kl">
+    <h3>KL ıraksaması <span>KL divergence, D_KL</span></h3>
+    <p class="gist">İki dağılımın birbirinden ne kadar farklı olduğunu ölçer. İkisi aynıysa 0'dır, ayrıştıkça büyür. Sırası önemlidir: \(D_{KL}(P \,\|\, Q)\), "gerçek P iken Q'ya güvenirsem ne kadar yanılırım" sorusunun cevabıdır.</p>
+    <div class="fx">\[D_{KL}(P \,\|\, Q) = \sum_{y} P(y)\,\ln\frac{P(y)}{Q(y)}\]</div>
+    <div class="ex">
+      <p>İki seçenek var. Öğretmenin dağılımı \(P = (0.9, 0.1)\).</p>
+      <ul>
+        <li>Öğrenci kararsız, \(Q = (0.5, 0.5)\): \(0.9 \ln\frac{0.9}{0.5} + 0.1 \ln\frac{0.1}{0.5} = 0.53 - 0.16 = 0.37\)</li>
+        <li>Öğrenci yaklaşmış, \(Q = (0.85, 0.15)\): sonuç 0.011</li>
+        <li>Öğrenci aynısını söylüyor, \(Q = (0.9, 0.1)\): sonuç 0</li>
+      </ul>
+    </div>
+    <div class="lab" data-lab="kl"></div>
+    <div class="llm">
+      <p><a href="#distilasyon">Distilasyonun</a> kayıp fonksiyonudur: bir model, başka bir modelin dağılımını taklit etmeye zorlanırken aradaki mesafe KL ile ölçülür ve eğitim bu mesafeyi küçültür.</p>
+    </div>
+    <div class="lor">
+      <p><code>losses.py</code> tam bunu hesaplar: bütün sohbeti gören Teacher ile yalnızca hafıza matrisini taşıyan Student'ın dağılımları arasındaki KL. Sözlüğün tamamı yerine Teacher'ın en olası 256 tokenı üzerinden bakılır (<code>kd_top_k: 256</code>); gerisi zaten sıfıra yakın paylardır.</p>
+    </div>
+  </article>
+</section>
+
+<section class="chapter" id="b3">
+  <h2><small>Bölüm 3</small>Model nasıl öğrenir</h2>
+  <p class="lead">"Eğitim" denen şey tek bir döngüdür: ne kadar yanıldığını ölç, hangi ağırlığın ne kadar suçlu olduğunu bul, her birini azıcık düzelt. Bu bölümdeki terimler o döngünün parçaları.</p>
+
+  <article class="term" id="kayip">
+    <h3>Kayıp fonksiyonu <span>loss, 𝓛</span></h3>
+    <p class="gist">Modelin ne kadar yanıldığını tek bir sayıya indiren ölçü. Eğitimin tek amacı bu sayıyı küçültmektir.</p>
+    <div class="fx">\[\mathcal{L}_{NTP} = -\ln P(y^{*})\]
+      <p>Okunuşu: modelin doğru tokena (\(y^{*}\)) verdiği olasılığın eksi logaritması.</p></div>
+    <div class="ex">
+      <p>Doğru cevap "Ankara" olsun.</p>
+      <ul>
+        <li>Model Ankara'ya 0.9 verdiyse kayıp \(-\ln 0.9 = 0.105\). Küçük ceza.</li>
+        <li>0.1 verdiyse kayıp \(-\ln 0.1 = 2.30\). Büyük ceza.</li>
+        <li>1.0 verdiyse kayıp 0.</li>
+      </ul>
+      <p>Buna "sıradaki tokenı tahmin et" kaybı (next-token prediction, NTP) ya da çapraz entropi denir.</p>
+    </div>
+    <div class="llm">
+      <p>Bütün dil modelleri temelde bu kayıpla eğitilir: milyarlarca cümlede sıradaki tokenı tahmin et, yanıldıkça düzelt.</p>
+    </div>
+    <div class="lor">
+      <p>Kayıp iki parçanın toplamı: \(\mathcal{L} = \lambda_{KD}\, D_{KL}(p_T \,\|\, p_S) + \lambda_{LM}\, \mathcal{L}_{NTP}\). Yani "öğretmenin dağılımına benze" artı "doğru tokenı bil". Baştaki \(\lambda\)'lar iki hedefin ağırlığıdır; config'te ikisi de 1.</p>
+    </div>
+  </article>
+
+  <article class="term" id="gradyan">
+    <h3>Türev ve gradyan <span>derivative, gradient, ∇</span></h3>
+    <p class="gist">Türev eğimdir: "girdiyi azıcık artırırsam çıktı ne kadar değişir?" Gradyan, bu sorunun her parametre için ayrı ayrı sorulup cevapların bir vektörde toplanmış halidir; yokuşun en dik çıkış yönünü gösterir.</p>
+    <div class="ex">
+      <p>\(f(w) = (w - 4)^2\) bir çukur, dibi \(w = 4\). Eğimi \(2(w - 4)\).</p>
+      <ul>
+        <li>\(w = 0\) iken eğim \(-8\): w'yi artırırsan f hızla düşer.</li>
+        <li>\(w = 4\) iken eğim 0: diptesin.</li>
+        <li>\(w = 6\) iken eğim \(+4\): w'yi artırırsan f yükselir.</li>
+      </ul>
+      <p>İki parametreli \(f(a, b) = a^2 + 3b\) için gradyan iki eğimin listesi: \(\nabla f = (2a,\ 3)\). Tek bir parametreye göre eğim \(\frac{\partial f}{\partial a}\) diye yazılır.</p>
+    </div>
+    <div class="llm">
+      <p>600 milyon parametrenin her biri için "bunu azıcık oynatırsam kayıp ne yöne gider" sorusunun cevabı. Gradyan olmadan hangi ağırlığın düzeltileceği bilinemez.</p>
+    </div>
+  </article>
+
+  <article class="term" id="gradyan-inisi">
+    <h3>Gradyan inişi ve öğrenme oranı <span>gradient descent, η</span></h3>
+    <p class="gist">Eğimin tersine doğru küçük adımlar atarak çukurun dibine inmek. Adımın büyüklüğünü öğrenme oranı \(\eta\) belirler.</p>
+    <div class="fx">\[w \leftarrow w - \eta\,\nabla\mathcal{L}\]
+      <p>Okunuşu: yeni ağırlık = eski ağırlık − adım boyu × eğim.</p></div>
+    <div class="ex">
+      <p>Aynı çukur, \(f(w) = (w - 4)^2\). \(w = 0\)'dan başla, \(\eta = 0.25\).</p>
+      <ul>
+        <li>Eğim \(-8\). \(w = 0 - 0.25 \cdot (-8) = 2\)</li>
+        <li>Eğim \(-4\). \(w = 3\)</li>
+        <li>Sonra 3.5, 3.75, 3.875… dibe yaklaşıyor.</li>
+      </ul>
+      <p>\(\eta = 1\) seçersen: 0 → 8 → 0 → 8. Dibin üstünden atlayıp duruyor. \(\eta = 1.1\) ile her adımda daha uzağa düşüyor ve patlıyor.</p>
+    </div>
+    <div class="lab" data-lab="gd"></div>
+    <div class="llm">
+      <p>Eğitimin motoru budur (pratikte AdamW gibi geliştirilmiş bir sürümü). Öğrenme oranı en hassas ayardır; config'teki <code>lr: 0.0005</code> o.</p>
+    </div>
+    <div class="lor">
+      <p>Gradyan inişi yalnızca eğitimde, Memory Writer'ı eğitmek için kullanılır. Sohbet sırasında hafıza güncellenirken gradyan inişi yapılmaz; bu, projenin açık bir tasarım hedefi (bkz. <a href="#ttt">TTT ve tek geçişli yazıcı</a>).</p>
+    </div>
+  </article>
+
+  <article class="term" id="backprop">
+    <h3>Zincir kuralı ve geri yayılım <span>chain rule, backpropagation</span></h3>
+    <p class="gist">Art arda dizilmiş işlemlerde toplam eğim, adımların eğimlerinin çarpımıdır. Geri yayılım, bu çarpımı çıktıdan girdiye doğru tek geçişte hesaplayan yöntemdir.</p>
+    <div class="ex">
+      <p>İki adımlı bir hesap: \(y = 3x\), sonra \(z = y^2\). \(x = 2\) için \(y = 6\), \(z = 36\).</p>
+      <ul>
+        <li>Son adımın eğimi: \(\frac{\partial z}{\partial y} = 2y = 12\)</li>
+        <li>İlk adımın eğimi: \(\frac{\partial y}{\partial x} = 3\)</li>
+        <li>Toplam: \(\frac{\partial z}{\partial x} = 12 \cdot 3 = 36\)</li>
+      </ul>
+      <p>Kontrol: \(z = 9x^2\), eğimi \(18x = 36\). Tutuyor.</p>
+    </div>
+    <div class="llm">
+      <p>Kayıp en sonda, 28 katmanın çıkışında hesaplanır. İlk katmandaki bir ağırlığın payını bulmak için hata sinyali geriye doğru katman katman çarpılarak taşınır. Bunun bedeli bellektir: ileri geçişteki bütün ara değerlerin geri dönüş için saklanması gerekir.</p>
+    </div>
+    <div class="lor">
+      <p>Qwen3 omurgası dondurulmuş durumda: hata sinyali onun içinden geçer ama onun ağırlıklarını değiştirmez. Güncellenen tek şey Memory Writer'ın parametreleri (\(\theta\)).</p>
+    </div>
+  </article>
+
+  <article class="term" id="bptt">
+    <h3>BPTT ve kesilmiş BPTT <span>truncated backpropagation through time</span></h3>
+    <p class="gist">Aynı ağ zaman içinde tekrar tekrar kendi çıktısına uygulanıyorsa zincir kuralı zaman adımları boyunca da geriye uzanır: "zaman içinde geri yayılım". Kesilmiş hali, bu zinciri son \(\tau\) adımdan sonra koparır.</p>
+    <div class="fx">\[\frac{\partial \mathcal{L}_t}{\partial \theta} \approx \sum_{k=t-\tau+1}^{t} \frac{\partial \mathcal{L}_t}{\partial M_t} \left( \prod_{j=k+1}^{t} \frac{\partial M_j}{\partial M_{j-1}} \right) \frac{\partial M_k}{\partial \theta}\]
+      <p>Okunuşu: t'inci turdaki hatanın sorumluluğunu yalnızca son \(\tau\) tura dağıt. Ortadaki çarpım (\(\prod\)), hatanın bir turdan öncekine geçerken uğradığı eğimlerin zinciri.</p></div>
+    <div class="ex">
+      <p>Hafıza 24 tur boyunca güncelleniyor: \(M_1 \to M_2 \to \dots \to M_{24}\). 24. turdaki bir hatayı 1. turdaki yazma kararına kadar izlemek istersen 24 turun bütün ara değerleri bellekte durmalı.</p>
+      <p>\(\tau = 4\) seçersen yalnızca son 4 tur tutulur; \(M_{20}\) "hazır verilmiş sabit sayılar" gibi ele alınır (PyTorch'ta <code>detach</code>). İleri yönde hiçbir şey kesilmez, bilgi 1. turdan 24. tura akmaya devam eder. Kesilen yalnızca geriye giden hata sinyalidir.</p>
+    </div>
+    <div class="llm">
+      <p>Standart Transformer'ın buna ihtiyacı yoktur çünkü turdan tura durum taşımaz. Durum taşıyan her mimarinin (RNN, LSTM, durum-uzayı modelleri) eğitim yöntemidir.</p>
+    </div>
+    <div class="lor">
+      <p>Streaming fazında yazıcı kendi çıktısını tekrar girdi olarak alacak: \(M_{t+1} = f_\theta(M_t, C_t)\). Eğitim belleği sohbet uzunluğuyla büyümesin diye kesilmiş BPTT planlanıyor. Bedeli: \(\tau\)'dan daha uzun vadeli "bunu şimdi yazmalıyım çünkü 15 tur sonra lazım olacak" dersleri doğrudan öğrenilemez; bunun etkisinin ayrıca ölçülmesi gerekiyor.</p>
+    </div>
+  </article>
+
+  <article class="term" id="duzenlilestirme">
+    <h3>Düzenlileştirme <span>regularization</span></h3>
+    <p class="gist">Modelin ezberlemesini ya da sayıların kontrolsüz büyümesini engellemek için hesaba eklenen fren.</p>
+    <div class="ex">
+      <p>En yaygın hali ağırlık sönümü: her adımda her ağırlığı 1'den biraz küçük bir sayıyla çarp. 0.99 ile çarpılan ve hiç desteklenmeyen bir ağırlık 100 adımda 0.37'ye, 500 adımda 0.007'ye düşer. Eğitim verisi tarafından sürekli desteklenen ağırlık ise yerinde kalır. Sonuç: yalnızca gerçekten işe yarayan ağırlıklar hayatta kalır.</p>
+    </div>
+    <div class="llm">
+      <p>Eğitimde modelin veriyi ezberlemek yerine genellemesini sağlar; config'teki <code>weight_decay: 0.01</code> bu.</p>
+    </div>
+    <div class="lor">
+      <p>Aynı fikir iki yerde yeniden karşına çıkıyor: hafızadaki <a href="#unutma">unutma katsayısı \(\alpha\)</a> (tekrar edilmeyen bilgi söner) ve Gram tersindeki <a href="#ridge">\(\lambda\)</a> (sayılar patlamasın). Vizyon belgesindeki "unutmak bir düzenlileştirmedir" cümlesi bu anlamda.</p>
+    </div>
+  </article>
+
+  <article class="term" id="distilasyon">
+    <h3>Distilasyon <span>teacher–student distillation</span></h3>
+    <p class="gist">Bir modelin (öğretmen) çıktı dağılımını başka bir modele (öğrenci) hedef olarak vermek. Öğrenci yalnızca doğru cevabı değil, öğretmenin bütün kanaatini öğrenir.</p>
+    <div class="ex">
+      <p>Soru: "Başkent neresi?" Öğretmenin dağılımı: Ankara 0.92, İstanbul 0.05, İzmir 0.01…</p>
+      <p>Yalnızca "Ankara" etiketini verirsen öğrenci tek bir şey öğrenir. Dağılımı verirsen "İstanbul akla yatkın bir yanlış, İzmir değil" bilgisini de alır. Hedef daha zengin, öğrenme daha hızlı.</p>
+    </div>
+    <div class="llm">
+      <p>Normalde büyük bir modelin bilgisini küçük bir modele aktarmak için kullanılır.</p>
+    </div>
+    <div class="lor">
+      <p>Burada öğretmen ve öğrenci aynı Qwen3. Fark bilgide: öğretmen bütün sohbeti bağlamında görür, öğrenci sohbeti hiç görmez, yalnızca hafıza matrisini taşır. Öğrenci aynı dağılımı üretebiliyorsa bilgi matrise geçmiş demektir. Aradaki mesafe <a href="#kl">KL</a> ile ölçülür.</p>
+    </div>
+  </article>
+</section>
+
+<section class="chapter" id="b4">
+  <h2><small>Bölüm 4</small>Transformer'ın içi</h2>
+  <p class="lead">Artık elindeki parçalarla standart bir dil modelinin nasıl çalıştığını ve lorLLM'in çözmeye çalıştığı sorunun tam olarak nerede doğduğunu görebilirsin.</p>
+
+  <article class="term" id="token">
+    <h3>Token ve embedding <span>token, embedding</span></h3>
+    <p class="gist">Token, metnin modele verilen parçasıdır: bir kelime ya da kelime parçası. Embedding, her tokenın karşılık geldiği vektördür.</p>
+    <div class="ex">
+      <p>"Portu 8080 yap" cümlesi kabaca "Port", "u", " 80", "80", " yap" gibi parçalara bölünür. Her parçanın sözlükte bir numarası vardır; her numara, bir tablodan o tokenın 1024 sayılık vektörünü çeker. Model bundan sonra yalnızca bu vektörleri görür.</p>
+    </div>
+    <div class="llm">
+      <p>Bağlam uzunluğu token sayısıyla ölçülür ve formüllerde \(N\) ya da \(T\) ile gösterilir. "128 bin bağlam" demek, modelin aynı anda 128 bin token vektörüne bakabilmesi demektir.</p>
+    </div>
+    <div class="lor">
+      <p>Yazıcı sohbeti parça parça okur; her parça en çok 256 token (<code>max_chunk_tokens: 256</code>).</p>
+    </div>
+  </article>
+
+  <article class="term" id="residual">
+    <h3>Gizli durum ve artık akış <span>hidden state, residual stream</span></h3>
+    <p class="gist">Gizli durum, bir tokenın model içindeki o anki vektörüdür. Katmanlar bu vektörü silip yeniden yazmaz; her biri üstüne küçük bir düzeltme ekler. Katmandan katmana "üstüne eklenerek" taşınan bu ortak hatta artık akış denir.</p>
+    <div class="fx">\[h \leftarrow h + f(h)\]</div>
+    <div class="ex">
+      <p>\(h = (1, 2)\) ile başla. Birinci katmanın katkısı \((0.5, -1)\): \(h = (1.5, 1)\). İkinci katmanın katkısı \((0, 0.3)\): \(h = (1.5, 1.3)\). Her katman kendi notunu ortak deftere ekliyor; kimse defteri baştan yazmıyor.</p>
+    </div>
+    <div class="llm">
+      <p>Qwen3'te 28 katman var ve her katman iki ekleme yapar: <a href="#dikkat">dikkat</a> (başka tokenlardan bilgi getirir) ve <a href="#swiglu">MLP</a> (getirilen bilgiyi işler). En sondaki gizli durumdan sıradaki tokenın dağılımı hesaplanır.</p>
+    </div>
+    <div class="lor">
+      <p>Hafızanın katkısı da bu akışa yapılan bir eklemedir: \(y = W x + \frac{\alpha_d}{r_d} B A x\). Birinci terim modelin kendi hesabı, ikincisi hafızadan gelen ek. Baştaki \(\frac{\alpha_d}{r_d}\) yalnızca bir ses ayarı; config'te ikisi de 32 olduğu için 1.</p>
+    </div>
+  </article>
+
+  <article class="term" id="dikkat">
+    <h3>Dikkat: sorgu, anahtar, değer <span>attention, Q / K / V</span></h3>
+    <p class="gist">Her token geçmişteki tokenlara bakıp ihtiyacı olan bilgiyi çeker. Üç rol var. Sorgu \(q\): "ne arıyorum?" Anahtar \(k\): geçmişteki her tokenın "bende şu var" etiketi. Değer \(v\): o tokenın vereceği asıl içerik.</p>
+    <div class="fx">\[\alpha_i = \text{softmax}\!\left(\frac{q^\T k_i}{\sqrt{d_k}}\right) \qquad\qquad y = \sum_i \alpha_i\, v_i\]
+      <p>Okunuşu: sorguyu her anahtarla iç çarp, skorları softmax ile paylara çevir, değerleri bu paylarla karıştır; çıkan karışım \(y\). \(\sqrt{d_k}\) bölmesi skorları makul aralıkta tutan sabit bir ölçek.</p></div>
+    <div class="ex">
+      <p>Geçmişte iki token var:</p>
+      <ul>
+        <li>\(k_1 = (1, 0)\), \(v_1 = (5, 1)\)</li>
+        <li>\(k_2 = (0, 1)\), \(v_2 = (2, 7)\)</li>
+      </ul>
+      <p>Sorgu \(q = (4, 0)\) geliyor. Skorlar: \(q^\T k_1 = 4\), \(q^\T k_2 = 0\). Softmax: \((0.98,\ 0.02)\).</p>
+      <p>Çıktı: \(0.98 \cdot (5, 1) + 0.02 \cdot (2, 7) = (4.95,\ 1.11)\). Neredeyse tamamen \(v_1\). Sorgu birinci anahtara benzediği için birinci değeri çekti.</p>
+    </div>
+    <div class="llm">
+      <p>Modelin bağlamı kullanmasının tek yolu budur. Bir zamirin kime gittiğini bulmak da, 50 mesaj önce söylenen portu hatırlamak da dikkatle olur. \(q\), \(k\), \(v\) her katmanda gizli durumdan üç ayrı matrisle üretilir; kodda gördüğün <code>q_proj</code>, <code>k_proj</code>, <code>v_proj</code> bunlar.</p>
+    </div>
+    <div class="lor">
+      <p>Proje aynı anahtar-değer mantığını, geçmiş tokenları saklamadan yapmayı hedefliyor: anahtarlar \(A\) matrisinin satırlarına, değerler \(B\) matrisinin sütunlarına yazılıyor. Şu anki config adaptörü <code>self_attn.v_proj</code> katmanına takıyor.</p>
+    </div>
+  </article>
+
+  <article class="term" id="gqa">
+    <h3>Dikkat kafaları ve GQA <span>grouped-query attention</span></h3>
+    <p class="gist">Dikkat tek parça değildir; paralel çalışan "kafalara" bölünür ve her kafa başka bir ilişkiye bakar. GQA'da birkaç sorgu kafası aynı anahtar-değer kafasını paylaşır.</p>
+    <div class="ex">
+      <p>16 sorgu kafası ve 8 anahtar-değer kafası olsun. Her anahtar-değer kafasını 2 sorgu kafası paylaşır. Saklanması gereken anahtar ve değer miktarı, paylaşım olmayan duruma göre yarıya iner.</p>
+    </div>
+    <div class="llm">
+      <p>Amacı <a href="#kv-cache">KV-cache</a>'i küçültmektir. Ama yalnızca sabit bir çarpan kazandırır: her yeni token için hâlâ yeni anahtar ve değerler eklenir, büyüme hızı aynı kalır.</p>
+    </div>
+    <div class="lor">
+      <p>Qwen3'ün seçilme nedeni: saf, klasik bir Transformer; içinde turdan tura durum taşıyan gizli bir mekanizma yok. Bir bilgi hatırlandıysa Dynamic LoRA'dan geldiği kesin. İçinde kendi tekrarlayan hafızası olan hibrit bir modelde bu ayrımı yapamazdın.</p>
+    </div>
+  </article>
+
+  <article class="term" id="swiglu">
+    <h3>MLP bloğu ve SwiGLU <span>SwiGLU</span></h3>
+    <p class="gist">Dikkat bilgiyi tokenlar arasında taşır; MLP her tokenın vektörünü kendi içinde işler. SwiGLU, Qwen3'ün MLP'sinde kullandığı düzen: vektörden iki ayrı kol üretilir, biri diğerine kapı olur.</p>
+    <div class="fx">\[\text{SwiGLU}(x) = W_{down}\big(\,\text{Swish}(W_{gate}\,x) \odot (W_{up}\,x)\,\big)\]</div>
+    <div class="ex">
+      <p>Kapı kolu \((2, -2)\) üretmiş olsun. Swish'ten geçince \((1.76,\ -0.24)\). İçerik kolu \((3, 5)\). Eleman eleman çarp: \((5.28,\ -1.19)\).</p>
+      <p>Birinci eleman güçlenerek geçti, ikincisi neredeyse kapandı. Hangi bilginin geçeceğine girdinin kendisi karar veriyor.</p>
+    </div>
+    <div class="llm">
+      <p>Modelin olgusal bilgisinin büyük kısmı MLP bloklarında durur; dikkat "nereye bakacağını", MLP "baktığı şeyden ne çıkaracağını" bilir.</p>
+    </div>
+  </article>
+
+  <article class="term" id="buyuk-o">
+    <h3>Büyük-O gösterimi <span>O(N²), O(N), O(1)</span></h3>
+    <p class="gist">Girdi büyüdükçe maliyetin nasıl büyüdüğünü söyler. Kesin süreyle değil, büyümenin biçimiyle ilgilenir.</p>
+    <div class="ex">
+      <p>Bir odada N kişi var.</p>
+      <ul>
+        <li>Herkes herkesle tokalaşırsa: 10 kişide 45, 100 kişide 4950 tokalaşma. Kişi sayısı 10 katına çıktı, iş yaklaşık 100 katına. Bu \(\mathcal{O}(N^2)\).</li>
+        <li>Herkes yalnızca kapıdaki görevliyle tokalaşırsa: 10 kişide 10, 100 kişide 100. Bu \(\mathcal{O}(N)\).</li>
+        <li>Kaç kişi gelirse gelsin tek bir anons yapılıyorsa: hep 1. Bu \(\mathcal{O}(1)\).</li>
+      </ul>
+    </div>
+    <div class="llm">
+      <p>N tokenlık bir metinde her token diğer bütün tokenlara bakar: dikkat hesabı \(\mathcal{O}(N^2)\). Üretim sırasında KV-cache sayesinde her yeni token için iş \(\mathcal{O}(N)\)'e iner ama bellek de \(\mathcal{O}(N)\) büyür.</p>
+    </div>
+    <div class="lor">
+      <p>Hafıza matrisinin boyutu sohbet uzunluğuna bağlı değil: \(\mathcal{O}(1)\). 500 token da konuşsan 5 milyon da, matris aynı sayıda sayıdan oluşur. Önemli not: sabit bellek, kendi başına daha hızlı üretim garantisi vermez; yazıcının çalışma maliyeti ayrıca hesaba katılmalı.</p>
+    </div>
+  </article>
+
+  <article class="term" id="kv-cache">
+    <h3>KV-cache <span>key-value cache</span></h3>
+    <p class="gist">Model her yeni token üretirken geçmiş tokenların anahtar ve değer vektörlerini yeniden hesaplamasın diye saklandıkları önbellek. Her token için, her katmanda bir anahtar ve bir değer tutulur.</p>
+    <div class="fx">\[\text{KV bayt} = 2 \times L \times H_{KV} \times d_{head} \times T \times b\]
+      <p>Okunuşu: 2 (anahtar ve değer) × katman sayısı × KV kafa sayısı × kafa boyutu × token sayısı × sayı başına bayt.</p></div>
+    <div class="ex">
+      <p>Proje belgesindeki örnek model: 32 katman, 8 KV kafası, kafa boyutu 128, sayı başına 2 bayt. Tek bir token için \(2 \times 32 \times 8 \times 128 \times 2 = 131\,072\) bayt, yani 128 KB.</p>
+      <ul>
+        <li>8 bin token: 1 GB</li>
+        <li>128 bin token: 16 GB</li>
+        <li>1 milyon token: 128 GB</li>
+      </ul>
+    </div>
+    <div class="llm">
+      <p>Hız kazancının bedeli bellektir. Uzun bağlamın pratikteki sınırı çoğu zaman modelin zekâsı değil, bu önbelleğin ekran kartına sığıp sığmadığıdır.</p>
+    </div>
+    <div class="lor">
+      <p>Aynı örnek modelde rank 16'lık Dynamic LoRA: \(L \times r \times (d_{in} + d_{out}) \times b = 32 \times 16 \times 8192 \times 2\) bayt, yani 8 MB. Sohbet ne kadar uzarsa uzasın değişmez. Yanında son mesajlar için kısa bir yerel pencerenin küçük KV-cache'i kalır. Bunlar kâğıt üstü depolama hesabıdır; iki yöntemin aynı miktarda bilgiyi aynı doğrulukla taşıdığı anlamına gelmez.</p>
+    </div>
+  </article>
+
+  <article class="term" id="zehirlenme">
+    <h3>Bağlam zehirlenmesi <span>context poisoning, attention dilution</span></h3>
+    <p class="gist">Softmax pastası sabit olduğu için bağlamda duran her alakasız ya da geçersiz token doğru bilgiden pay çalar. Eski, iptal edilmiş bir karar hâlâ bağlamdaysa model ona takılabilir.</p>
+    <div class="ex">
+      <p>Aradığın tokenın dikkat skoru 4, alakasız tokenların her birinin skoru 2 olsun. Aradığın tokenın payı \(\frac{e^4}{e^4 + n \cdot e^2}\):</p>
+      <ul>
+        <li>1 alakasız token: %88</li>
+        <li>10 alakasız token: %42</li>
+        <li>100 alakasız token: %7</li>
+        <li>1000 alakasız token: %0.7</li>
+      </ul>
+      <p>Doğru bilgi hâlâ orada ve skoru hâlâ en yüksek. Ama kalabalığın içinde sesi duyulmuyor.</p>
+    </div>
+    <div class="lab" data-lab="softmax"></div>
+    <div class="llm">
+      <p>"Daha uzun bağlam her zaman daha iyi" varsayımının bozulduğu yer. Uzun sohbetlerde modelin eski bir talimata ya da vazgeçilmiş bir fikre geri dönmesi bu yüzden olur.</p>
+    </div>
+    <div class="lor">
+      <p>Tasarım kararının gerekçesi: aktif unutma bir hata değil, özellik. Geçersiz kalan bilgi hafızadan <a href="#sil-yaz">silinir</a>, önemsiz olan <a href="#unutma">sönümlenir</a>; pastayı bölen kalabalık hiç oluşmaz.</p>
+    </div>
+  </article>
+
+  <article class="term" id="uzaylar">
+    <h3>Aktivasyon uzayı ve parametre uzayı <span>activation space, weight space</span></h3>
+    <p class="gist">Bir modelde iki tür sayı vardır. Aktivasyonlar: girdi geldikçe hesaplanan, geçici vektörler (\(x\), \(h\), anahtarlar, değerler). Parametreler: matrislerin içinde duran, girdiden bağımsız ağırlıklar (\(W\)).</p>
+    <div class="fx">\[y = f_{W}\big([\,x_{eski}\,;\,x_{yeni}\,]\big) \quad\longrightarrow\quad y = f_{W + \Delta W(x_{eski})}\big(x_{yeni}\big)\]
+      <p>Okunuşu: solda geçmiş, girdinin içinde taşınıyor. Sağda geçmiş, ağırlığa eklenen bir farkın içinde; girdi yalnızca yeni mesaj.</p></div>
+    <div class="ex">
+      <p>\(y = Wx\), \(W = \mm{2}{0}{1}{3}\), \(x = (1, 2)\) için \(y = (2, 7)\) bulmuştuk.</p>
+      <ul>
+        <li>Aktivasyonu değiştir: başka bir \(x\) ver, başka bir \(y\) çıkar. Matris aynı kalır.</li>
+        <li>Parametreyi değiştir: \(\Delta W = \mm{0}{1}{0}{0}\) ekle. Artık aynı \(x\) için \((W + \Delta W)x = (4, 7)\) çıkar ve bundan sonra gelen her girdi bu yeni matristen geçer.</li>
+      </ul>
+    </div>
+    <div class="llm">
+      <p>Normal düzende iş bölümü nettir: sohbet aktivasyonlarda yaşar (prompt ve KV-cache), bilgi parametrelerde yaşar (eğitimde öğrenilenler). Parametreyi değiştirmenin bilinen yolu fine-tuning'dir; yavaştır ve kalıcıdır.</p>
+    </div>
+    <div class="lor">
+      <p>Projenin ana fikri bu sınırı geçmek: sohbet geçmişini uzayan bir token dizisi olarak taşımak yerine geçici bir ağırlık farkına, \(\Delta W\)'ye çevirmek. Kullanım kılavuzunu her seferinde yeniden okumak ile işi kas hafızasına almak arasındaki fark. Sohbet bitince \(\Delta W\) atılır, modelin kalıcı ağırlıklarına dokunulmaz.</p>
+    </div>
+  </article>
+</section>
+
+<section class="chapter" id="b5">
+  <h2><small>Bölüm 5</small>Hafıza matrisi: lorLLM'in matematiği</h2>
+  <p class="lead">Buradan sonrası tek bir sorunun cevabı: sabit boyutlu bir matrise bilgi nasıl yazılır, nasıl okunur, nasıl güncellenir ve nasıl unutulur?</p>
+  <div class="run">
+    <p><b>Bu bölüm boyunca aynı iki bilgiyi kullanacağız.</b> Hesapları takip edebilmen için vektörler 2 boyutlu; gerçekte 1024 boyutlular.</p>
+    <p>Bilgi 1, "port 8080": anahtar \(k_1 = (1, 0)\), değer \(v_1 = (5, 1)\).<br>Bilgi 2, "isim ahmet": anahtar \(k_2\), değer \(v_2 = (2, 7)\).</p>
+    <p>Anahtarı "soru" gibi, değeri "cevap" gibi düşün. \((5, 1)\) vektörünü gördüğümüzde "model 8080 diyecek" diye okuyacağız.</p>
+  </div>
+
+  <article class="term" id="lora">
+    <h3>LoRA <span>low-rank adaptation, ΔW = BA</span></h3>
+    <p class="gist">Büyük bir matrise eklenecek değişikliği, iki ince matrisin çarpımı olarak yazmak. d×d sayı saklamak yerine 2·d·r sayı saklarsın.</p>
+    <div class="fx">\[\Delta W = B A \qquad B \in \mathbb{R}^{d \times r},\quad A \in \mathbb{R}^{r \times d},\quad r \ll d\]
+      <p>Okunuşu: B uzun ve dar (d satır, r sütun), A kısa ve geniş (r satır, d sütun). Çarpımları yine d×d'lik tam boy bir matris, ama rank'ı en fazla r.</p></div>
+    <div class="ex">
+      <p>En küçük hali, \(r = 1\): \(B = \cv{1}{2}\), \(A = \rv{3}{4}\). Çarpım \(BA = \mm{3}{4}{6}{8}\). Bu bir <a href="#dis-carpim">dış çarpım</a>, rank'ı 1.</p>
+      <p>Gerçek boyutlarda kazanç:</p>
+      <ul>
+        <li>\(d = 1024\), \(r = 32\): tam matris 1 048 576 sayı, LoRA 65 536 sayı (%6)</li>
+        <li>\(d = 4096\), \(r = 16\): tam matris 16.8 milyon sayı, LoRA 131 bin sayı (%0.8)</li>
+      </ul>
+    </div>
+    <div class="lab" data-lab="lora"></div>
+    <div class="llm">
+      <p>Klasik kullanımı ucuz fine-tuning'dir: dev modeli dondurursun, yalnızca küçük \(A\) ve \(B\)'yi eğitirsin. Eğitim bitince adaptör sabittir; her kullanıcıya, her sohbete aynı adaptör uygulanır.</p>
+    </div>
+    <div class="lor">
+      <p>"Dynamic" kelimesinin anlamı: \(A\) ve \(B\) eğitimle bulunmuyor. Her sohbet için Memory Writer tarafından o anda üretiliyor ve sohbet ilerledikçe değişiyor. Yeni oturum açmak \(\Delta W = 0\) yapmak, oturumu saklamak \(A\) ve \(B\)'yi diske yazmak demek. Config'teki <code>static_rank: 0</code> ise kalıcı adaptörü tamamen kapatıyor: model cevabı ezberlemiş olamaz, bilgi dinamik matristen gelmek zorunda.</p>
+    </div>
+  </article>
+
+  <article class="term" id="bax">
+    <h3>LoRA'yı okumak <span>ΔW·x = B(Ax)</span></h3>
+    <p class="gist">\(\Delta W \cdot x\) çarpımı iki adımda olur. Önce \(A\), girdiyi r tane anahtarla karşılaştırır. Sonra \(B\), eşleşen yuvaların değerlerini toplar. Bu, softmax'siz bir dikkat işlemidir.</p>
+    <div class="fx">\[\Delta W x = B(Ax) = \sum_{i=1}^{r} b_i\,(a_i^\T x)\]
+      <p>Okunuşu: \(a_i\), A'nın i'inci satırı (anahtar). \(a_i^\T x\) girdinin o anahtara benzerliği. \(b_i\), B'nin i'inci sütunu (değer). Her değeri kendi benzerlik skoruyla çarp, hepsini topla.</p></div>
+    <div class="ex">
+      <p>\(A\)'nın satırları \(a_1 = (1, 0)\), \(a_2 = (0, 1)\). \(B\)'nin sütunları \(b_1 = (5, 1)\), \(b_2 = (2, 7)\).</p>
+      <ul>
+        <li>Girdi \(x = (1, 0)\): skorlar \(z = Ax = (1, 0)\). Çıktı \(1 \cdot b_1 + 0 \cdot b_2 = (5, 1)\). Birinci yuva tam eşleşti.</li>
+        <li>Girdi \(x = (0.5, 0.5)\): skorlar \((0.5, 0.5)\). Çıktı \((3.5, 4)\). İki değerin yarı yarıya karışımı.</li>
+      </ul>
+    </div>
+    <div class="llm">
+      <p><a href="#dikkat">Dikkat</a> ile yan yana koy. İkisinde de "anahtarla iç çarp, değerleri skorla topla" var. İki fark: dikkatte skorlar softmax'ten geçer, burada geçmez; dikkatte her geçmiş token için ayrı bir anahtar vardır ve sayıları sohbetle büyür, burada yuva sayısı \(r\) sabittir.</p>
+    </div>
+    <div class="lor">
+      <p>\(A\)'nın bir satırı bir anahtar yuvası, \(B\)'nin bir sütunu bir değer yuvası. Aradaki \(z = Ax\) vektörü "girdi hangi yuvalarla rezonansa girdi" bilgisini taşır; <a href="#recall">geri çağırma kapısı</a> da ileride bu vektöre bakacak.</p>
+    </div>
+  </article>
+
+  <article class="term" id="hebbian">
+    <h3>İlişkisel bellek ve Hebbian yazma <span>associative memory</span></h3>
+    <p class="gist">Adrese göre değil içeriğe göre çalışan bellek: anahtarı verirsin, değer çıkar. En basit yazma yöntemi: her (anahtar, değer) çifti için bir dış çarpım al, hepsini üst üste topla.</p>
+    <div class="fx">\[M = \sum_{i=1}^{n} v_i\, k_i^\T\]</div>
+    <div class="ex">
+      <p>İsim anahtarı port anahtarına dik olsun: \(k_2 = (0, 1)\).</p>
+      <ul>
+        <li>Port kaydı: \(v_1 k_1^\T = \mm{5}{0}{1}{0}\)</li>
+        <li>İsim kaydı: \(v_2 k_2^\T = \mm{0}{2}{0}{7}\)</li>
+        <li>Topla: \(M = \mm{5}{2}{1}{7}\)</li>
+      </ul>
+      <p>Oku: \(M k_1 = (5, 1)\), yani 8080. \(M k_2 = (2, 7)\), yani ahmet. İki bilgi aynı dört sayının içinde üst üste duruyor ama ayrı ayrı çıkıyor. Çünkü anahtarlar dik.</p>
+    </div>
+    <div class="llm">
+      <p>Araştırmalar Transformer'ın kendi MLP katmanlarının da böyle davrandığını gösteriyor: "Fransa'nın başkenti" yönünde bir girdi geldiğinde "Paris" yönünde bir çıktı üretiyorlar. "Birlikte ateşlenen nöronlar birbirine bağlanır" diye özetlenen Hebb kuralının matris hali bu toplama.</p>
+    </div>
+    <div class="lor">
+      <p><code>DirectKVMemoryWriter</code> (v3 ve sonrası) \(\Delta W\)'yi bilinçli olarak böyle kuruyor: \(B\) değerleri, \(A\) anahtarları tutuyor ve \(BA = \sum v_i k_i^\T\). Daha önceki Perceiver tabanlı yazıcı matrisi kara kutu gibi üretiyordu; bu yapı neyin nereye yazıldığını açık hale getiriyor.</p>
+    </div>
+  </article>
+
+  <article class="term" id="girisim">
+    <h3>Girişim <span>cross-talk, interference</span></h3>
+    <p class="gist">Anahtarlar birbirine dik değilse, bir anahtarla okurken diğer değerler de sızar.</p>
+    <div class="fx">\[M k_q = \underbrace{v_q\,(k_q^\T k_q)}_{\text{sinyal}} + \underbrace{\sum_{i \neq q} v_i\,(k_i^\T k_q)}_{\text{gürültü}}\]
+      <p>Okunuşu: aradığın değer, kendi anahtarının uzunluğuyla çarpılıp gelir. Diğer her değer de, anahtarının sorguyla iç çarpımı kadar gelir. İkinci kısım istenmeyen sızıntıdır. Anahtarlar dikse o iç çarpımlar 0'dır ve sızıntı yok olur.</p></div>
+    <div class="ex">
+      <p>Şimdi isim anahtarı port anahtarına benzesin: \(k_2 = (0.6, 0.8)\). İki anahtarın iç çarpımı 0.6.</p>
+      <p>Aynı şekilde yaz: \(M = v_1 k_1^\T + v_2 k_2^\T = \mm{6.2}{1.6}{5.2}{5.6}\)</p>
+      <p>Portu sor: \(M k_1 = (6.2,\ 5.2)\). Beklenen \((5, 1)\) idi. Fark tam olarak \(0.6 \cdot v_2\): portla birlikte ismin %60'ı da geldi. Model ne 8080 diyebilir ne ahmet; ikisinin bulamacını görür.</p>
+    </div>
+    <div class="llm">
+      <p>Doğal dilde anahtarlar hiçbir zaman tam dik çıkmaz: "veritabanı portu" ile "sunucu portu" neredeyse aynı yöne bakar. Yuva sayısı azaldıkça sıkışma ve karışma artar.</p>
+    </div>
+    <div class="lor">
+      <p>v3 ve v4'ün takıldığı duvar buydu; v5 config'inin başındaki not bunu "two-entity linear cross-talk plateau" diye adlandırıyor: iki varlık aynı anda sorulduğunda doğruluk bir noktadan öteye gitmiyordu.</p>
+    </div>
+  </article>
+
+  <article class="term" id="gram">
+    <h3>Gram matrisi <span>Gram matrix, G</span></h3>
+    <p class="gist">Bütün anahtarların birbiriyle iç çarpımlarının tablosu. Köşegendeki sayılar her anahtarın kendisiyle çarpımı, köşegen dışındakiler iki anahtarın ne kadar çakıştığıdır.</p>
+    <div class="fx">\[G_{ij} = k_i^\T k_j\]</div>
+    <div class="ex">
+      <p>\(k_1 = (1, 0)\), \(k_2 = (0.6, 0.8)\) için:</p>
+      <p>\[G = \mm{k_1^\T k_1}{k_1^\T k_2}{k_2^\T k_1}{k_2^\T k_2} = \mm{1}{0.6}{0.6}{1}\]</p>
+      <p>Anahtarlar dik olsaydı \(G = I\) çıkardı. Köşegen dışındaki 0.6, az önce gördüğün %60'lık sızıntının ta kendisi. Gram matrisi, hafızadaki karışmanın röntgenidir.</p>
+    </div>
+    <div class="llm">
+      <p>Bir vektör kümesinin ne kadar dolaşık olduğunu ölçmenin standart yoludur; en küçük kareler çözümlerinin ve çekirdek (kernel) yöntemlerinin merkezinde durur.</p>
+    </div>
+    <div class="lor">
+      <p>Kodda tek satır: <code>gram = torch.matmul(k_unit, k_unit.transpose(-1, -2))</code>. 32 anahtar yuvası için 32×32'lik bir tablo çıkar.</p>
+    </div>
+  </article>
+
+  <article class="term" id="beyazlatma">
+    <h3>Gram düzeltmesi, beyazlatma <span>Gram-whitened keys</span></h3>
+    <p class="gist">Gram matrisinin tersini kullanarak her anahtarı, diğer anahtarlarla çakışan kısmı iptal olacak şekilde yeniden yazmak.</p>
+    <div class="fx">\[\tilde{K} = (G + \lambda I)^{-1} K\]
+      <p>Okunuşu: düzeltilmiş anahtarlar = Gram matrisinin tersi × ham anahtarlar (burada \(K\)'nin her satırı bir anahtar; kodda da öyle). Her yeni anahtar, eski anahtarların belli katsayılarla karışımıdır.</p></div>
+    <div class="ex">
+      <p>\(G = \mm{1}{0.6}{0.6}{1}\) için \(G^{-1} = \mm{1.5625}{-0.9375}{-0.9375}{1.5625}\). Satırları katsayı olarak kullan:</p>
+      <ul>
+        <li>\(\tilde{k}_1 = 1.5625\,k_1 - 0.9375\,k_2 = (1,\ -0.75)\)</li>
+        <li>\(\tilde{k}_2 = -0.9375\,k_1 + 1.5625\,k_2 = (0,\ 1.25)\)</li>
+      </ul>
+      <p>Test et: \(\tilde{k}_1^\T k_1 = 1\) ama \(\tilde{k}_1^\T k_2 = 0.6 - 0.6 = 0\). Yeni birinci anahtar port sorusuna "evet", isim sorusuna "hiç" diyor.</p>
+      <p>Bu anahtarlarla yaz: \(M = v_1 \tilde{k}_1^\T + v_2 \tilde{k}_2^\T = \mm{5}{-1.25}{1}{8}\)</p>
+      <p>Ham anahtarlarla oku: \(M k_1 = (5, 1)\) ve \(M k_2 = (2, 7)\). Sızıntı sıfır, oysa sorular hâlâ birbirine benziyor.</p>
+    </div>
+    <div class="llm">
+      <p>"Beyazlatma" istatistikten gelen bir addır: birbiriyle ilişkili veriyi ilişkisiz hale getirmek. Ders kitabındaki hali \(G^{-1/2}\) kullanır; kodundaki hali tam ters \(G^{-1}\)'i yazma tarafına uygular. Amaç aynı: okuma anında çakışmalar birbirini götürsün.</p>
+    </div>
+    <div class="lor">
+      <p>v5'in getirdiği yenilik bu ve kodda üç satır: Gram'ı hesapla, köşegene emniyet payı ekle, denklemi çöz (<code>k_orth = torch.linalg.solve(gram + ridge * eye, k_unit)</code>). Sonuç \(A\) matrisine yazılıyor.</p>
+    </div>
+  </article>
+
+  <article class="term" id="ridge">
+    <h3>Ridge terimi <span>λI, Tikhonov</span></h3>
+    <p class="gist">Ters almadan önce Gram matrisinin köşegenine eklenen küçük sayı. Sıfıra bölmeye karşı emniyet payı.</p>
+    <div class="ex">
+      <p>İki anahtar neredeyse aynı olsun, iç çarpımları 0.99. \(G^{-1}\)'in içindeki sayılar \(\frac{1}{1 - 0.99^2} \approx 50\) ile çarpılır. Düzeltilmiş anahtarlar 50 kat büyür; anahtardaki en ufak gürültü de 50 kat büyüyerek hafızaya yazılır.</p>
+      <p>Köşegene \(\lambda = 0.1\) ekle: çarpan \(\frac{1}{1.1^2 - 0.99^2} \approx 4.3\)'e iner. Bedeli: sızıntı artık tam sıfır değil, küçük bir miktar kalır. Kusursuz ayrım ile sayısal sağlamlık arasında bir takas.</p>
+    </div>
+    <div class="llm">
+      <p>İstatistikte "ridge regresyon", matematikte "Tikhonov düzenlileştirmesi" diye geçer. Bir matrisin tersini alan hemen her pratik sistemde bulunur.</p>
+    </div>
+    <div class="lor">
+      <p>\(\lambda\) sabit değil, öğreniliyor: <code>ridge = F.softplus(key_ridge_logits) + 0.02</code>. Başlangıcı 0.1 (<code>key_ridge_init</code>), alt sınırı 0.02. Model ne kadar temkinli olması gerektiğini eğitimde kendi buluyor.</p>
+    </div>
+  </article>
+
+  <article class="term" id="sozde-ters">
+    <h3>En küçük kareler ve sözde-ters <span>least squares, pseudo-inverse, K⁺</span></h3>
+    <p class="gist">"Her anahtar için \(M k_i = v_i\) olsun" isteklerinin hepsini aynı anda en az hatayla karşılayan \(M\)'yi bulmak. Çözümün hazır formülüne sözde-ters denir. Normal ters yalnızca bazı kare matrislerde vardır; sözde-ters her matriste vardır ve "mümkün olan en iyi geri alma"yı verir.</p>
+    <div class="fx">\[M^{*} = \arg\min_{M} \|MK - V\|_F^2 = V K^{+} = V\,(K^\T K + \lambda I)^{-1} K^\T\]
+      <p>Okunuşu: \(K\) anahtarları, \(V\) değerleri sütun sütun yan yana dizer. \(MK - V\) "okuduğum eksi olması gereken", yani hata tablosu. \(\|\cdot\|_F^2\) o tablodaki bütün sayıların karelerinin toplamı (Frobenius normu). En iyi \(M\), bu toplamı en küçük yapandır.</p></div>
+    <div class="ex">
+      <p>Frobenius normu vektör uzunluğunun matris halidir: \(\left\|\mm{3}{0}{0}{4}\right\|_F = \sqrt{9 + 16} = 5\).</p>
+      <p>Benzeyen anahtarlarla iki yazma yöntemini karşılaştır:</p>
+      <ul>
+        <li>Hebbian \(M = \mm{6.2}{1.6}{5.2}{5.6}\): port \((6.2, 5.2)\), isim \((5, 7.6)\) okunuyor. Toplam hata \(\|MK - V\|_F = 5.33\).</li>
+        <li>Gram düzeltmeli \(M = \mm{5}{-1.25}{1}{8}\): ikisi de tam okunuyor. Hata 0.</li>
+      </ul>
+      <p>İkinci matris tam olarak \(V K^{+}\). Formülün içine bak: \((K^\T K)^{-1} K^\T\), yani "Gram tersi × anahtarlar". Bir önceki terimde elle yaptığın şeyin adı buymuş.</p>
+    </div>
+    <div class="lab" data-lab="mem"></div>
+    <div class="llm">
+      <p>Doğrusal regresyonun çözümü budur. Eğitilmiş modellerde tek bir olguyu değiştiren yöntemler de aynı formülün türevlerini kullanır: gradyan inişiyle yüzlerce adım atmak yerine doğru matrisi tek hamlede hesaplarlar.</p>
+    </div>
+    <div class="lor">
+      <p>Hebbian toplama + Gram düzeltmesi = sözde-ters. v5'in <code>key_value</code> ve <code>multi_hop</code> görevlerinde önceki sürümlerin takıldığı yeri geçebilmesinin matematiksel nedeni bu. Bilgi sayısı yuva sayısını aşarsa tam çözüm kalmaz; sözde-ters o durumda hatayı bütün bilgilere en dengeli şekilde dağıtır.</p>
+    </div>
+  </article>
+
+  <article class="term" id="sil-yaz">
+    <h3>Sil ve yaz <span>erase-and-write, Householder</span></h3>
+    <p class="gist">Bir bilgiyi güncellemek için önce hafızanın o anahtar yönündeki eski içeriğini <a href="#izdusum">izdüşümle</a> sil, sonra yenisini yaz.</p>
+    <div class="fx">\[M_t = M_{t-1}\,(I - \beta\, k_t k_t^\T) + v_t\, k_t^\T\]
+      <p>Okunuşu: yeni hafıza = eski hafızanın \(k_t\) yönü \(\beta\) kadar silinmiş hali + yeni kayıt.</p></div>
+    <div class="ex">
+      <p>Hafıza \(M = \mm{5}{2}{1}{7}\) (dik anahtarlı ilk örnek). Kullanıcı "portu 9090 yap" dedi; yeni değer \(v_1' = (9, 1)\).</p>
+      <ul>
+        <li>Yalnızca eklersen (\(\beta = 0\)): \(M = \mm{14}{2}{2}{7}\). Portu sor: \((14, 2)\). Bu 8080 ile 9090'ın toplamı; ikisi de değil.</li>
+        <li>Önce silersen (\(\beta = 1\)): \(M(I - k_1 k_1^\T) = \mm{0}{2}{0}{7}\). Port sütunu boşaldı, isim sütunu yerinde. Sonra yaz: \(\mm{9}{2}{1}{7}\). Portu sor: \((9, 1)\). İsmi sor: \((2, 7)\), dokunulmamış.</li>
+      </ul>
+      <p>\(\beta = 2\) özel bir durumdur ve Householder yansıması adını alır: o yöndeki içeriği sıfırlamak yerine işaretini çevirir, ayna gibi. Uzunlukları koruduğu için sayısal olarak sağlam dönüşümler kurmakta kullanılır.</p>
+    </div>
+    <div class="llm">
+      <p>Standart Transformer'da silme diye bir işlem yoktur. Eski bilgi bağlamda durmaya devam eder ve model "hangisi sonuncuydu" sorusunu her seferinde dikkatle çözmek zorundadır. <a href="#zehirlenme">Bağlam zehirlenmesinin</a> bir kaynağı da bu.</p>
+    </div>
+    <div class="lor">
+      <p><code>fact_update</code> görevi tam bunu sınıyor. Mevcut yazıcıda bunun kaba bir hali var: <code>b_next = gate_B * B_eski + ΔB</code>. Sigmoid kapı eski hafızanın ne kadarının kalacağına karar veriyor, ama belirli bir anahtar yönünü hedefleyerek değil, yuva yuva.</p>
+    </div>
+  </article>
+
+  <article class="term" id="delta">
+    <h3>Delta kuralı ve sürpriz <span>gated delta rule</span></h3>
+    <p class="gist">Yazmadan önce hafızaya sor: "bu anahtar için ne hatırlıyorsun?" Hatırlananla gerçek arasındaki farkı bul. Yalnızca o farkı yaz.</p>
+    <div class="fx">\[\hat{v}_t = M_{t-1}\,k_t \qquad e_t = v_t - \hat{v}_t \qquad M_t = \alpha\, M_{t-1} + \beta\, e_t\, k_t^\T\]
+      <p>Okunuşu: \(\hat{v}_t\) hafızanın tahmini. \(e_t\) sürpriz: gelen bilgi eksi tahmin. Hafızayı \(\alpha\) ile hafifçe soldur, sonra sürprizi \(\beta\) şiddetinde yaz.</p></div>
+    <div class="ex">
+      <p>Hafıza \(M = \mm{5}{2}{1}{7}\), \(\alpha = \beta = 1\).</p>
+      <ul>
+        <li>Kullanıcı tekrar "port 8080" dedi. Tahmin \(\hat{v} = M k_1 = (5, 1)\). Sürpriz \(e = (5, 1) - (5, 1) = (0, 0)\). Yazılacak bir şey yok, hafıza olduğu gibi kalır.</li>
+        <li>Kullanıcı "port 9090 olsun" dedi. Tahmin yine \((5, 1)\). Sürpriz \(e = (9, 1) - (5, 1) = (4, 0)\). Yaz: \(M + e\,k_1^\T = \mm{9}{2}{1}{7}\).</li>
+      </ul>
+      <p>İkinci sonuç, sil-ve-yaz ile bulduğun matrisin aynısı. Delta kuralı silmeyi ve yazmayı tek harekette yapıyor ve ne zaman hiçbir şey yapmaması gerektiğini de kendisi biliyor.</p>
+    </div>
+    <div class="lab" data-lab="delta"></div>
+    <div class="llm">
+      <p>Aslında tek adımlık bir <a href="#gradyan-inisi">gradyan inişidir</a>: \(\frac{1}{2}\|v - Mk\|^2\) kaybının eğimi tam olarak \(-e\,k^\T\) çıkar. Son yıllarda dikkat yerine sabit boyutlu bir durum taşıyan mimarilerde (DeltaNet ailesi) hafıza güncellemesi olarak kullanılıyor.</p>
+    </div>
+    <div class="lor">
+      <p>Vizyon belgesindeki Karar 1'in denklemi. "Organik" denmesinin nedeni davranışı: tekrar edilen bilgi hafızayı bozmaz, değişen fikir eskisinin tam üstüne yazılır.</p>
+    </div>
+  </article>
+
+  <article class="term" id="rls">
+    <h3>RLS <span>recursive least squares</span></h3>
+    <p class="gist">Sözde-ters çözümüne, bütün veriyi baştan görmeden, her yeni bilgide küçük bir güncellemeyle ulaşmanın yolu. Delta kuralının "daha önce yazdıklarımı bozma" bilgisine sahip hali.</p>
+    <div class="fx">\[g_t = \frac{P_{t-1}\,k_t}{1 + k_t^\T P_{t-1}\,k_t} \qquad M_t = M_{t-1} + e_t\, g_t^\T\]
+      <p>Okunuşu: delta kuralıyla aynı, tek fark sürprizin \(k_t\) yönüne değil \(g_t\) yönüne yazılması. \(P\), "şimdiye kadar hangi yönler kullanıldı" bilgisini tutan küçük bir yardımcı matris; Gram tersinin sürekli güncellenen hali.</p></div>
+    <div class="ex">
+      <p>Hafızada yalnızca port var: \(M = \mm{5}{0}{1}{0}\). Şimdi isim geliyor ve anahtarı portla çakışıyor: \(k_2 = (0.6, 0.8)\).</p>
+      <p>Tahmin \(\hat{v} = M k_2 = (3, 0.6)\). Sürpriz \(e = (2, 7) - (3, 0.6) = (-1,\ 6.4)\).</p>
+      <ul>
+        <li>Düz delta kuralı, sürprizi \(k_2\) yönüne yazar: \(M = \mm{4.4}{-0.8}{4.84}{5.12}\). İsim doğru okunur. Ama portu sor: \((4.4,\ 4.84)\). Port bozuldu.</li>
+        <li>RLS, \(k_2\)'nin \(k_1\) ile çakışan kısmını atar, yalnızca yeni olan yönüne yazar: \(g = (0,\ 1.25)\). \(M = \mm{5}{-1.25}{1}{8}\). Port \((5, 1)\), isim \((2, 7)\). İkisi de doğru.</li>
+      </ul>
+      <p>Son matris, sözde-ters ile bulduğunun aynısı. Ve \(g = (0, 1.25)\), Gram düzeltmesinde hesapladığın \(\tilde{k}_2\)'nin ta kendisi. Aynı sonuca bu sefer bilgileri tek tek, sırayla görerek vardın.</p>
+    </div>
+    <div class="llm">
+      <p>Sinyal işlemenin klasik uyarlamalı filtresidir. Dil modelleri açısından önemi: akan veriden, geçmişi saklamadan, en küçük kareler kalitesinde öğrenmenin bilinen yolu olması.</p>
+    </div>
+    <div class="lor">
+      <p>v5, Gram düzeltmesini tek bir parçanın içindeki anahtarlar için toplu yapıyor. Streaming'de eski anahtarlar elde olmayacak; RLS tarzı bir güncelleme aynı ayrıştırma kalitesini mesaj mesaj korumanın yolu. Vizyon belgesindeki "Gated Delta / RLS yaklaşımı" ifadesi bu ikisinin birleşimini kastediyor.</p>
+    </div>
+  </article>
+
+  <article class="term" id="unutma">
+    <h3>Unutma katsayısı <span>decay, α</span></h3>
+    <p class="gist">Her adımda hafızayı 1'den biraz küçük bir sayıyla çarpmak. Tekrar edilmeyen bilgi adım adım silikleşir, tekrar edilen her seferinde tazelenir.</p>
+    <div class="fx">\[\text{iz}(t + k) = \alpha^{k} \cdot \text{iz}(t) \qquad 0 \lt \alpha \lt 1\]</div>
+    <div class="ex">
+      <p>\(\alpha = 0.9\) ise bir bilginin izi 10 tur sonra 0.35'e, 20 tur sonra 0.12'ye, 50 tur sonra 0.005'e iner.</p>
+      <p>\(\alpha = 0.99\) ise 50 tur sonra hâlâ 0.61. Küçük bir fark gibi görünen ayar, hafızanın ömrünü kat kat değiştirir.</p>
+    </div>
+    <div class="lab" data-lab="decay"></div>
+    <div class="llm">
+      <p><a href="#duzenlilestirme">Ağırlık sönümü</a> ile aynı matematik. Durum taşıyan mimarilerde (LSTM'in unutma kapısı gibi) hep bulunur.</p>
+    </div>
+    <div class="lor">
+      <p>"Aktif unutma bir avantajdır" ilkesinin mekanizması. Selamlaşmalar, vazgeçilen fikirler, geçici ara çıktılar tekrar edilmedikleri için söner ve 32 yuvalık sınırlı alanda yer açılır. \(\alpha\) sabit olmak zorunda değil: içeriğe bakıp karar veren bir <a href="#sigmoid">sigmoid kapı</a> olabilir, böylece önemli kararlar yavaş, gevezelik hızlı silinir.</p>
+    </div>
+  </article>
+
+  <article class="term" id="kapasite">
+    <h3>Kapasite <span>bit, Shannon capacity</span></h3>
+    <p class="gist">Sınırlı sayıda sayıdan oluşan bir matris sınırlı miktarda bilgi taşır. Bilginin birimi bittir ve bir içerik ne kadar tahmin edilemezse o kadar bit ister.</p>
+    <div class="fx">\[C_{max} \propto r \cdot (d_{in} + d_{out}) \cdot b_{eff}\]
+      <p>Okunuşu: kapasite, matristeki sayı adedi × her sayının güvenle taşıyabildiği bit ile orantılı. Rank'ı ikiye katlarsan kapasite kabaca ikiye katlanır.</p></div>
+    <div class="ex">
+      <ul>
+        <li>"Backend dili Python olsun": 16 olası dilden biri seçildi. \(\log_2 16 = 4\) bit.</li>
+        <li>64 karakterlik rastgele bir API anahtarı, her karakter 64 seçenekten biri: \(64 \times 6 = 384\) bit. Üstelik tek karakteri bile "yaklaşık" olamaz.</li>
+      </ul>
+      <p>İkisi de sohbette "bir bilgi" gibi görünür ama ikincisi yüz kat pahalıdır.</p>
+    </div>
+    <div class="llm">
+      <p>Bir modelin ağırlıklarına ne kadar bilgi sığabileceğinin üst sınırını verir. Modellerin anlamı iyi, rastgele dizileri (uzun sayılar, hash'ler) kötü hatırlamasının nedeni de budur: anlam sıkıştırılabilir, rastgelelik sıkıştırılamaz.</p>
+    </div>
+    <div class="lor">
+      <p>Karar 2 ve 3'ün gerekçesi. Kararlar, tercihler, o anki durum gibi anlamsal bilgiler matrise sığar. Loglar, uzun kod blokları, anahtarlar sığmaz; bunlar pasif arşivde ham metin olarak durur. Matriste yalnızca "bu konuda bir detay vardı" izi kalır; belge buna epistemik işaretçi diyor.</p>
+    </div>
+  </article>
+
+  <article class="term" id="ttt">
+    <h3>TTT ve tek geçişli yazıcı <span>test-time training, amortized writer</span></h3>
+    <p class="gist">Sohbet sırasında ağırlıkları değiştirmenin iki yolu var. Test anında eğitim (TTT): her yeni mesajda küçük bir kayıp kur, birkaç adım gradyan inişi yap. Tek geçişli yazıcı: "hangi mesaj için ağırlık nasıl değişmeli" işini önceden bir ağa öğret; sohbette o ağ cevabı tek seferde versin.</p>
+    <div class="fx">\[W \leftarrow W - \eta\,\nabla\mathcal{L}(x_t) \;\;(\times k) \qquad\text{vs.}\qquad \Delta W_t = G_\theta(\Delta W_{t-1},\, x_t)\]
+      <p>Okunuşu: solda her mesajda k kez tekrarlanan bir iniş döngüsü. Sağda \(G_\theta\) adlı eğitilmiş bir ağ, eski hafıza ile yeni mesajı alıp yeni hafızayı doğrudan üretiyor.</p></div>
+    <div class="ex">
+      <p>7 × 8'i her sorulduğunda parmakla sayarak bulmak ile çarpım tablosunu bir kez ezberleyip cevabı anında söylemek. İkincisinde emek harcanmıyor değil; emek sorulmadan önceye, eğitim zamanına taşınıyor. "Amortize" kelimesi bu anlamda: maliyet önceden ödenmiş.</p>
+    </div>
+    <div class="llm">
+      <p>TTT, "fast weights", Titans ve Temp-LoRA gibi yaklaşımlar ilk yolu izler. Çıkarım anında geri yayılım gerektiği için yavaştırlar ve <a href="#gradyan-inisi">öğrenme oranına</a> hassastırlar: az verirsen öğrenmez, fazla verirsen patlar.</p>
+    </div>
+    <div class="lor">
+      <p>Memory Writer, formüldeki \(G_\theta\). Eğitim bittikten sonra dondurulur; sohbette hafıza yalnızca ileri geçişle güncellenir. Optimizer yok, geri yayılım yok.</p>
+    </div>
+  </article>
+
+  <article class="term" id="recall">
+    <h3>Geri çağırma kapısı <span>latent recall gate</span></h3>
+    <p class="gist">"Bunu konuşmuştuk ama detayı bende yok" durumunu, model daha tek kelime üretmeden, kendi iç sinyallerinden fark eden yumuşak bir düğme.</p>
+    <div class="fx">\[g = \sigma\big(w_g^\T (A x) + b_g\big)\]
+      <p>Okunuşu: \(Ax\) hangi hafıza yuvalarının rezonansa girdiğini söyler. \(w_g\) hangi yuvaların "detay arşivde" anlamına geldiğini öğrenmiş bir ağırlık vektörü, \(b_g\) eşik. Sigmoid sonucu 0 ile 1 arasına çeker.</p></div>
+    <div class="ex">
+      <p>İki yuva olsun; ikincisi "API anahtarı vardı, kendisi arşivde" işaretçisi. \(w_g = (0, 2)\), \(b_g = -3\).</p>
+      <ul>
+        <li>Kullanıcı API anahtarını sordu, \(Ax = (0.1,\ 2.5)\): \(g = \sigma(2 \cdot 2.5 - 3) = \sigma(2) = 0.88\). Kapı açık; arşivden ilgili parça çekilir.</li>
+        <li>Kullanıcı portu sordu, \(Ax = (2.5,\ 0.1)\): \(g = \sigma(0.2 - 3) = 0.06\). Kapı kapalı; cevap zaten matriste.</li>
+      </ul>
+    </div>
+    <div class="llm">
+      <p>Bugünkü modeller bunu araç çağrısıyla yapar: "arama yap" diyen bir metin üretirler. Bu, modelin neyi bilmediğini fark etmesine ve prompt'un bunu doğru tarif etmesine bağlıdır. Buradaki öneri kararı metinden önceye, aktivasyon düzeyine almak; "alt-sembolik" denmesinin nedeni bu.</p>
+    </div>
+    <div class="lor">
+      <p>Karar 3; henüz kodda yok, yol haritasında. Eğitim sinyali <a href="#kl">KL</a> ve <a href="#entropi">entropiden</a> geliyor: Teacher emin (düşük entropi) ama Student ondan çok uzaksa (yüksek KL), "burada matriste kaybolmuş bir bilgi var" demektir ve kapıya "açıl" hedefi verilir. Böylece model uydurmak yerine aramayı öğrenir.</p>
+    </div>
+  </article>
+
+  <article class="term" id="degerlendirme">
+    <h3>Ölçüm: EM ve Swapped-Memory <span>DCM EM ≫ Swapped EM</span></h3>
+    <p class="gist">Exact Match (EM): modelin cevabı beklenen cevapla birebir aynı mı? Oran olarak söylenir. Swapped-Memory kontrolü: modele kendi sohbetinin değil, başka bir sohbetin hafıza matrisini tak ve aynı soruyu sor.</p>
+    <div class="ex">
+      <p>100 sorudan 87'si birebir doğruysa EM 0.87. Şimdi her soruya yanlış sohbetin matrisini ver. EM 0.05'e çöküyorsa bilgi gerçekten matristen okunuyor demektir. Çökmüyorsa model matrise hiç bakmıyor, soru kalıbından tahmin yürütüyordur. (Bu sayılar örnek; gerçek sonuçların <code>runs/</code> altında.)</p>
+    </div>
+    <div class="llm">
+      <p>Bir bileşenin gerçekten işe yaradığını göstermenin standart yolu: onu boz ve performansın düşüp düşmediğine bak. Düşmüyorsa o bileşen süs.</p>
+    </div>
+    <div class="lor">
+      <p>README'deki \(\text{DCM EM} \gg \text{Swapped EM}\) koşulu bu. <a href="#lora"><code>static_rank: 0</code></a> ile birlikte, modelin kestirmeden gitmesini (shortcut learning) engelleyen iki emniyetten biri.</p>
+    </div>
+  </article>
+</section>
+
+<footer>
+  <p>Kaynaklar: <code>docs/lorllm_mimari_vizyon_ve_karar_dok_man.md</code>, <code>dynamic-context-matrix.md</code>, <code>src/dcm/memory_writer.py</code>, <code>src/dcm/losses.py</code>, <code>configs/phase1_v5_whitened_kv.yaml</code>. Örneklerdeki 2 boyutlu vektörler öğretim amaçlıdır; gerçek sistemde aynı işlemler 1024 boyutta ve katman başına 32 yuvayla yapılır.</p>
+</footer>
+
+</main>
+</div>
+<script>
+(() => {
+  const terms = [...document.querySelectorAll('.term')];
+  const toc = document.getElementById('toc');
+  const tocbox = document.getElementById('tocbox');
+  const progress = document.getElementById('progress');
+  const narrow = window.matchMedia('(max-width: 60rem)');
+  const KEY = 'lorllm-atlas-done';
+  const links = new Map();
+  let done = new Set();
+  try { done = new Set(JSON.parse(localStorage.getItem(KEY) || '[]')); } catch (e) { done = new Set(); }
+  const save = () => { try { localStorage.setItem(KEY, JSON.stringify([...done])); } catch (e) { return; } };
+  const lower = (s) => s.toLocaleLowerCase('tr');
+  const showProgress = () => { progress.textContent = `${done.size} / ${terms.length} terim tamam`; };
+
+  const addLink = (group, href, text, search) => {
+    const a = document.createElement('a');
+    a.href = href;
+    a.textContent = text;
+    a.dataset.search = lower(search);
+    a.addEventListener('click', () => { if (narrow.matches) tocbox.open = false; });
+    group.append(a);
+    return a;
+  };
+
+  document.querySelectorAll('.chapter').forEach((ch) => {
+    const group = document.createElement('div');
+    const head = document.createElement('h4');
+    const h2 = ch.querySelector('h2');
+    head.textContent = h2.querySelector('small').textContent;
+    group.append(head);
+    const inside = ch.querySelectorAll('.term');
+    if (!inside.length) addLink(group, `#${ch.id}`, h2.lastChild.textContent.trim(), h2.textContent);
+    inside.forEach((t) => {
+      const h3 = t.querySelector('h3');
+      const name = h3.firstChild.textContent.trim();
+      const a = addLink(group, `#${t.id}`, name, h3.textContent);
+      links.set(t.id, a);
+      const mark = document.createElement('button');
+      mark.type = 'button';
+      mark.className = 'mark';
+      const paint = () => {
+        const on = done.has(t.id);
+        mark.setAttribute('aria-pressed', on);
+        mark.textContent = on ? '✓ Anladım' : 'Anladım olarak işaretle';
+        a.classList.toggle('done', on);
+      };
+      mark.addEventListener('click', () => {
+        if (done.has(t.id)) done.delete(t.id); else done.add(t.id);
+        save();
+        paint();
+        showProgress();
+      });
+      paint();
+      t.append(mark);
+    });
+    toc.append(group);
+  });
+  showProgress();
+  if (narrow.matches) tocbox.open = false;
+
+  document.getElementById('q').addEventListener('input', (ev) => {
+    const q = lower(ev.target.value.trim());
+    toc.querySelectorAll('div').forEach((group) => {
+      let any = false;
+      group.querySelectorAll('a').forEach((a) => {
+        const hit = a.dataset.search.includes(q);
+        a.hidden = !hit;
+        any = any || hit;
+      });
+      group.hidden = !any;
+    });
+  });
+
+  if ('IntersectionObserver' in window) {
+    const io = new IntersectionObserver((entries) => {
+      entries.forEach((en) => {
+        if (!en.isIntersecting) return;
+        links.forEach((a) => a.classList.remove('on'));
+        const a = links.get(en.target.id);
+        a.classList.add('on');
+        if (!narrow.matches) a.scrollIntoView({ block: 'nearest' });
+      });
+    }, { rootMargin: '-15% 0px -70% 0px' });
+    terms.forEach((t) => io.observe(t));
+  }
+
+  window.addEventListener('DOMContentLoaded', () => {
+    if (!window.renderMathInElement) return;
+    window.renderMathInElement(document.body, {
+      delimiters: [
+        { left: '\\[', right: '\\]', display: true },
+        { left: '\\(', right: '\\)', display: false }
+      ],
+      macros: {
+        '\\mm': '\\begin{pmatrix}#1 & #2\\\\ #3 & #4\\end{pmatrix}',
+        '\\cv': '\\begin{pmatrix}#1\\\\ #2\\end{pmatrix}',
+        '\\rv': '\\begin{pmatrix}#1 & #2\\end{pmatrix}',
+        '\\T': '{\\mathsf{T}}'
+      },
+      throwOnError: false
+    });
+  });
+
+  const fmt = (x, n = 2) => {
+    const s = (Math.abs(x) < 0.5 / 10 ** n ? 0 : x).toFixed(n);
+    return s.includes('.') ? s.replace(/\.?0+$/, '') : s;
+  };
+  const big = (n) => Math.round(n).toLocaleString('en-US').replace(/,/g, ' ');
+  const pct = (x) => '%' + (x < 0.1 ? fmt(x * 100, 1) : fmt(x * 100, 0));
+  const vec = (v) => `(${v.map((x) => fmt(x)).join(', ')})`;
+  const mat = (m) => `<span class="mx">${m.flat().map((x) => `<span>${fmt(x)}</span>`).join('')}</span>`;
+  const mul = (a, b) => a.map((r) => b[0].map((_, j) => r.reduce((s, x, i) => s + x * b[i][j], 0)));
+  const mv = (m, v) => m.map((r) => r.reduce((s, x, i) => s + x * v[i], 0));
+  const tr = (m) => m[0].map((_, j) => m.map((r) => r[j]));
+  const inv = (m) => {
+    const d = m[0][0] * m[1][1] - m[0][1] * m[1][0];
+    return [[m[1][1] / d, -m[0][1] / d], [-m[1][0] / d, m[0][0] / d]];
+  };
+  const dist = (a, b) => Math.hypot(...a.map((x, i) => x - b[i]));
+  const range = (id, label, min, max, step, val) =>
+    `<label for="${id}"><span>${label}</span><output id="${id}-o"></output><input type="range" id="${id}" min="${min}" max="${max}" step="${step}" value="${val}"></label>`;
+  const bar = (label, frac, text, alt) =>
+    `<div class="bar${alt ? ' alt' : ''}"><span>${label}</span><span class="track"><i style="width:${Math.max(0, Math.min(1, frac)) * 100}%"></i></span><span class="num">${text}</span></div>`;
+  const check = (got, want) => `<span class="${dist(got, want) < 0.05 ? 'ok' : 'bad'}">${dist(got, want) < 0.05 ? 'doğru' : 'bozuk'}, beklenen ${vec(want)}</span>`;
+
+  const labs = {};
+
+  labs.dot = (el) => {
+    el.innerHTML = range('dot-a', 'b vektörünün açısı', 0, 180, 1, 53) +
+      '<svg class="plot" viewBox="-130 -125 260 150" role="img" aria-label="a ve b vektörleri"><line class="axis" x1="-125" y1="0" x2="125" y2="0"/><line class="axis" x1="0" y1="-120" x2="0" y2="20"/><line class="va" x1="0" y1="0" x2="100" y2="0"/><circle class="pa" cx="100" cy="0" r="5"/><text x="106" y="16">a</text><line class="vb" x1="0" y1="0" x2="0" y2="0"/><circle class="pb" r="5"/><text class="tb">b</text></svg><div class="out"></div>';
+    const s = el.querySelector('input');
+    const line = el.querySelector('.vb');
+    const tip = el.querySelector('.pb');
+    const lbl = el.querySelector('.tb');
+    const draw = () => {
+      const t = (+s.value * Math.PI) / 180;
+      const b = [Math.cos(t), Math.sin(t)];
+      const c = b[0];
+      line.setAttribute('x2', 100 * b[0]);
+      line.setAttribute('y2', -100 * b[1]);
+      tip.setAttribute('cx', 100 * b[0]);
+      tip.setAttribute('cy', -100 * b[1]);
+      lbl.setAttribute('x', 112 * b[0] - 4);
+      lbl.setAttribute('y', -112 * b[1]);
+      el.querySelector('output').textContent = `${s.value}°`;
+      const say = c > 0.95 ? 'Neredeyse aynı yön: çok benzer.' : c > 0.3 ? 'Kısmen aynı yön: biraz benzer.' : c > -0.3 ? 'Dike yakın: birbiriyle ilgisiz.' : 'Zıt yönler: iç çarpım negatif.';
+      el.querySelector('.out').innerHTML = `<div class="num">a = (1, 0) &nbsp; b = ${vec(b)}</div><div class="num">a · b = 1 × ${fmt(b[0])} + 0 × ${fmt(b[1])} = <b>${fmt(c)}</b></div><div>${say}</div>`;
+    };
+    s.addEventListener('input', draw);
+    draw();
+  };
+
+  labs.softmax = (el) => {
+    const ns = [0, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 5000];
+    el.innerHTML = range('sm-n', 'Bağlamdaki alakasız token sayısı', 0, ns.length - 1, 1, 4) +
+      range('sm-s', 'Alakasız tokenların skoru (aranan tokenın skoru 4)', 0, 3.5, 0.5, 2) + '<div class="out"></div>';
+    const [sn, ss] = el.querySelectorAll('input');
+    const [on, os] = el.querySelectorAll('output');
+    const draw = () => {
+      const n = ns[+sn.value];
+      const sc = +ss.value;
+      const p = Math.exp(4) / (Math.exp(4) + n * Math.exp(sc));
+      on.textContent = big(n);
+      os.textContent = fmt(sc, 1);
+      const say = p > 0.8 ? 'Model aradığı bilgiyi net görüyor.' : p > 0.3 ? 'Aranan bilgi hâlâ önde ama sesi kısılıyor.' : 'Aranan bilgi kalabalıkta kayboldu; oysa skoru hâlâ en yüksek.';
+      el.querySelector('.out').innerHTML = bar('Aranan bilginin payı', p, pct(p)) + bar('Alakasızların toplamı', 1 - p, pct(1 - p), true) + `<div>${say}</div>`;
+    };
+    sn.addEventListener('input', draw);
+    ss.addEventListener('input', draw);
+    draw();
+  };
+
+  labs.lora = (el) => {
+    const ds = [256, 512, 1024, 2048, 4096, 8192];
+    const rs = [1, 2, 4, 8, 16, 32, 64, 128, 256];
+    el.innerHTML = range('lo-d', 'Katman boyutu d', 0, ds.length - 1, 1, 2) + range('lo-r', 'Rank r', 0, rs.length - 1, 1, 5) + '<div class="out"></div>';
+    const [sd, sr] = el.querySelectorAll('input');
+    const [od, or] = el.querySelectorAll('output');
+    const draw = () => {
+      const d = ds[+sd.value];
+      const r = rs[+sr.value];
+      const full = d * d;
+      const lo = 2 * d * r;
+      od.textContent = big(d);
+      or.textContent = r;
+      const say = lo >= full ? 'Rank bu kadar büyükken LoRA tam matristen küçük değil; kazanç yok.' : `LoRA, tam matrisin ${pct(lo / full)} kadarı. 28 katmanın hepsinde birer tane olsa oturum dosyası ${fmt((28 * lo * 2) / 1048576, 1)} MB tutar (sayı başına 2 bayt).`;
+      el.querySelector('.out').innerHTML = bar('Tam matris (d × d)', 1, big(full)) + bar('LoRA (2 × d × r)', lo / full, big(lo), true) + `<div>${say}</div>`;
+    };
+    sd.addEventListener('input', draw);
+    sr.addEventListener('input', draw);
+    draw();
+  };
+
+  labs.mem = (el) => {
+    el.innerHTML = range('mem-t', 'Port ve isim anahtarlarının çakışması (iç çarpımları)', 0, 0.98, 0.01, 0.6) +
+      range('mem-l', 'Emniyet payı λ (yalnızca Gram düzeltmesinde etkili)', 0, 0.5, 0.01, 0) +
+      '<div class="btns"><button type="button" aria-pressed="true">Düz toplama (Hebbian)</button><button type="button" aria-pressed="false">Gram düzeltmeli</button></div><div class="out"></div>';
+    const [st, sl] = el.querySelectorAll('input');
+    const [ot, ol] = el.querySelectorAll('output');
+    const [bh, bg] = el.querySelectorAll('button');
+    let gram = false;
+    const V = [[5, 2], [1, 7]];
+    const draw = () => {
+      const c = +st.value;
+      const lam = +sl.value;
+      const k2 = [c, Math.sqrt(1 - c * c)];
+      const K = [[1, k2[0]], [0, k2[1]]];
+      const G = mul(tr(K), K);
+      const M = gram ? mul(mul(V, inv([[G[0][0] + lam, G[0][1]], [G[1][0], G[1][1] + lam]])), tr(K)) : mul(V, tr(K));
+      const r1 = mv(M, [1, 0]);
+      const r2 = mv(M, k2);
+      const err = Math.hypot(r1[0] - 5, r1[1] - 1, r2[0] - 2, r2[1] - 7);
+      const top = Math.max(...M.flat().map(Math.abs));
+      ot.textContent = `${fmt(c)} (açı ${fmt((Math.acos(c) * 180) / Math.PI, 0)}°)`;
+      ol.textContent = fmt(lam);
+      bh.setAttribute('aria-pressed', !gram);
+      bg.setAttribute('aria-pressed', gram);
+      el.querySelector('.out').innerHTML =
+        `<div class="num">k₁ = (1, 0) &nbsp; k₂ = ${vec(k2)} &nbsp; çakışma (Gram'ın köşegen dışı) = <b>${fmt(G[0][1])}</b></div>` +
+        `<div>Hafıza matrisi M = ${mat(M)}</div>` +
+        `<div class="num">Port sorusu → ${vec(r1)} ${check(r1, [5, 1])}</div>` +
+        `<div class="num">İsim sorusu → ${vec(r2)} ${check(r2, [2, 7])}</div>` +
+        `<div class="num">Toplam hata = ${fmt(err)} &nbsp; M'deki en büyük sayı = ${fmt(top, 1)}</div>` +
+        `<div>${gram ? 'Çakışmayı 0.98\'e kadar artır: okuma doğru kalıyor ama matristeki sayılar büyüyor. Sonra λ ekle: sayılar sakinleşir, karşılığında küçük bir hata gelir.' : 'Çakışma 0 iken (anahtarlar dik) hata sıfır. Artırdıkça iki cevap birbirine karışıyor. Sonra Gram düzeltmesine geç.'}</div>`;
+    };
+    st.addEventListener('input', draw);
+    sl.addEventListener('input', draw);
+    bh.addEventListener('click', () => { gram = false; draw(); });
+    bg.addEventListener('click', () => { gram = true; draw(); });
+    draw();
+  };
+
+  labs.delta = (el) => {
+    const msgs = [
+      { label: 'port = 8080', k: [1, 0], v: [5, 1] },
+      { label: 'port = 9090', k: [1, 0], v: [9, 1] },
+      { label: 'isim = ahmet', k: [0, 1], v: [2, 7] }
+    ];
+    const names = [['8080', [5, 1]], ['9090', [9, 1]], ['ahmet', [2, 7]]];
+    el.innerHTML = '<div>Bir mesaj gönder; hafızanın önce ne tahmin ettiğine, sonra ne kadarını yazdığına bak. Aynı mesajı iki kez göndermeyi dene.</div><div class="btns">' +
+      msgs.map((m, i) => `<button type="button" data-i="${i}">${m.label}</button>`).join('') + '<button type="button" data-i="-1">Hafızayı sıfırla</button></div><div class="out"></div>';
+    let M = [[0, 0], [0, 0]];
+    const out = el.querySelector('.out');
+    const read = (v) => {
+      if (Math.hypot(...v) < 0.01) return 'boş';
+      const hit = names.find(([, w]) => dist(v, w) < 0.01);
+      return hit ? `"${hit[0]}"` : 'tanımsız karışım';
+    };
+    const idle = () => { out.innerHTML = `<div>Hafıza boş: M = ${mat(M)}</div>`; };
+    el.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => {
+      const i = +b.dataset.i;
+      if (i < 0) { M = [[0, 0], [0, 0]]; idle(); return; }
+      const { label, k, v } = msgs[i];
+      const guess = mv(M, k);
+      const e = v.map((x, j) => x - guess[j]);
+      const size = Math.hypot(...e);
+      const say = size < 0.01 ? '<span class="ok">Sürpriz yok: bunu zaten biliyordu, hiçbir şey yazılmadı.</span>'
+        : Math.hypot(...guess) < 0.01 ? '<span class="ok">Yepyeni bilgi: tamamı yazıldı.</span>'
+        : '<span class="bad">Fikir değişti: yalnızca aradaki fark yazıldı, eski kayıt silindi.</span>';
+      M = M.map((r, a) => r.map((x, c) => x + e[a] * k[c]));
+      out.innerHTML = `<div class="num">Gelen: ${label} &nbsp; v = ${vec(v)}</div>` +
+        `<div class="num">Hafızanın tahmini v̂ = ${vec(guess)} → ${read(guess)}</div>` +
+        `<div class="num">Sürpriz e = v − v̂ = ${vec(e)} &nbsp; büyüklüğü ${fmt(size)}</div>` +
+        `<div>${say}</div><div>Yeni hafıza M = ${mat(M)}</div>`;
+    }));
+    idle();
+  };
+
+  labs.gd = (el) => {
+    el.innerHTML = range('gd-e', 'Öğrenme oranı η', 0.05, 1.15, 0.05, 0.25) +
+      '<svg class="plot" viewBox="0 0 260 125" role="img" aria-label="Çukur ve atılan adımlar"><path class="curve"/><polyline class="va" style="stroke-width:1.5"/><g></g><text x="72" y="122">dip: w = 4</text></svg><div class="out"></div>';
+    const s = el.querySelector('input');
+    const px = (w) => ((w + 3) / 14) * 260;
+    const py = (w) => 108 - (((w - 4) ** 2) / 50) * 100;
+    let d = '';
+    for (let w = -3; w <= 11.01; w += 0.25) d += `${d ? 'L' : 'M'}${fmt(px(w))} ${fmt(py(w))}`;
+    el.querySelector('.curve').setAttribute('d', d);
+    const draw = () => {
+      const eta = +s.value;
+      const ws = [0];
+      for (let i = 0; i < 10; i++) ws.push(ws[i] - eta * 2 * (ws[i] - 4));
+      const seen = ws.filter((w) => w >= -3 && w <= 11);
+      el.querySelector('polyline').setAttribute('points', seen.map((w) => `${fmt(px(w))},${fmt(py(w))}`).join(' '));
+      el.querySelector('g').innerHTML = seen.map((w) => `<circle class="pa" cx="${fmt(px(w))}" cy="${fmt(py(w))}" r="3.5"/>`).join('');
+      el.querySelector('output').textContent = fmt(eta);
+      const f = Math.abs(1 - 2 * eta);
+      const left = Math.abs(ws[10] - 4);
+      const say = f > 1.0001 ? '<span class="bad">Patladı: her adım dipten daha uzağa düşüyor.</span>'
+        : f > 0.9999 ? '<span class="bad">Salınıyor: dibin üstünden atlayıp aynı yere geri dönüyor.</span>'
+        : left < 0.05 ? `<span class="ok">Dibe indi${eta > 0.5 ? ', sağa sola sekerek' : ''}.</span>`
+        : eta < 0.5 ? 'Doğru yönde ama yavaş: 10 adımda dibe varamadı.' : 'Sekerek yaklaşıyor ama 10 adımda varamadı.';
+      el.querySelector('.out').innerHTML = `<div>w'nin 10 adımdaki yolu:</div><div class="chips">${ws.map((w) => `<span>${Math.abs(w) > 9999 ? '…' : fmt(w)}</span>`).join('')}</div><div>${say}</div>`;
+    };
+    s.addEventListener('input', draw);
+    draw();
+  };
+
+  labs.decay = (el) => {
+    el.innerHTML = range('dc-a', 'Unutma katsayısı α', 0.8, 0.99, 0.01, 0.9) + '<div class="out"></div>';
+    const s = el.querySelector('input');
+    const draw = () => {
+      const a = +s.value;
+      el.querySelector('output').textContent = fmt(a);
+      el.querySelector('.out').innerHTML = [1, 5, 10, 20, 50].map((k) => bar(`${k} tur sonra kalan iz`, a ** k, fmt(a ** k, 3))).join('') +
+        `<div>Tekrar edilmeyen bir bilginin izi yaklaşık ${fmt(Math.log(0.5) / Math.log(a), 1)} turda yarıya iniyor.</div>`;
+    };
+    s.addEventListener('input', draw);
+    draw();
+  };
+
+  labs.kl = (el) => {
+    el.innerHTML = range('kl-p', 'Öğrencinin doğru cevaba verdiği pay', 0.34, 0.98, 0.01, 0.4) + '<div class="out"></div>';
+    const s = el.querySelector('input');
+    const T = [0.9, 0.05, 0.05];
+    const H = (p) => -p.reduce((a, x) => a + x * Math.log2(x), 0);
+    const draw = () => {
+      const p = +s.value;
+      const S = [p, (1 - p) / 2, (1 - p) / 2];
+      const kl = T.reduce((a, x, i) => a + x * Math.log(x / S[i]), 0);
+      el.querySelector('output').textContent = fmt(p);
+      const say = kl > 0.3 ? '<span class="bad">Fark büyük: öğrenci, öğretmenin bildiği bir şeyi bilmiyor.</span>' : kl > 0.02 ? 'Fark küçülüyor: öğrenci öğretmene yaklaşıyor.' : '<span class="ok">Fark neredeyse sıfır: öğrenci öğretmenle aynı şeyi söylüyor.</span>';
+      el.querySelector('.out').innerHTML = '<div>Üç seçenek var; öğretmen doğru cevaba 0.9 veriyor.</div>' +
+        bar('Öğretmen, doğru cevap', T[0], fmt(T[0])) + bar('Öğrenci, doğru cevap', S[0], fmt(S[0]), true) +
+        `<div class="num">Öğretmenin entropisi = ${fmt(H(T))} bit &nbsp; Öğrencinin entropisi = ${fmt(H(S))} bit</div>` +
+        `<div class="num">D_KL(öğretmen ‖ öğrenci) = <b>${fmt(kl, 3)}</b></div><div>${say}</div>`;
+    };
+    s.addEventListener('input', draw);
+    draw();
+  };
+
+  document.querySelectorAll('.lab').forEach((el) => { if (labs[el.dataset.lab]) labs[el.dataset.lab](el); });
+})();
+</script>
+</body>
+</html>

@@ -208,6 +208,37 @@ def compute_stale_margin_loss(
     return F.relu(float(margin) + l_new - l_old).mean()
 
 
+def compute_orth_loss_s2b(
+    mem: DynamicMemoryState,
+    margin_v: float,
+    margin_up: float,
+    device: torch.device,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Within-bank key orthogonality loss on final persistent K_bank slots."""
+    zero = torch.zeros((), device=device, dtype=torch.float32)
+    v_terms: list[torch.Tensor] = []
+    up_terms: list[torch.Tensor] = []
+    for lname, st in mem.layers.items():
+        if st.K_bank is None:
+            continue
+        k = F.normalize(st.K_bank.float(), p=2, dim=-1, eps=1e-6)  # (B, R, D)
+        r = k.shape[1]
+        if r <= 1:
+            continue
+        gram = torch.matmul(k, k.transpose(-1, -2)).abs()
+        eye = torch.eye(r, device=k.device, dtype=torch.bool).unsqueeze(0)
+        is_v = "v_proj" in lname
+        m = float(margin_v if is_v else margin_up)
+        val = F.relu(gram.masked_fill(eye, 0.0) - m).square().mean()
+        if is_v:
+            v_terms.append(val)
+        else:
+            up_terms.append(val)
+    lv = torch.stack(v_terms).mean() if v_terms else zero
+    lu = torch.stack(up_terms).mean() if up_terms else zero
+    return lv, lu
+
+
 def compute_orth_and_center_loss(
     chunk_k_tildes: list[dict[str, torch.Tensor]],
     episodes: Sequence[Stage2Episode],
@@ -313,13 +344,24 @@ def compute_replace_and_noop_loss(
     k_rep_v: int,
     k_rep_up: int,
     device: torch.device,
+    step_logit_records: Optional[list[tuple[int, dict[str, torch.Tensor]]]] = None,
+    step_row_prov_records: Optional[list[tuple[int, dict[str, tuple[torch.Tensor, torch.Tensor]]]]] = None,
+    use_logit_bce: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Supervised marginal cluster BCE for atomic R_ij on real updates + suppression loss on no-ops."""
+    """Supervised marginal cluster BCE for atomic replace on real updates + suppression loss on no-ops.
+
+    When `use_logit_bce=True` and `step_logit_records` are supplied, uses FP32
+    `F.binary_cross_entropy_with_logits` (bounded gradient <= 1.0, eliminating the 10^5
+    probability-clamp spike) and aligns old rows via exact `slot_chunk_id`/`slot_orig_idx`
+    provenance (working for arbitrary `old_ci`, not only `old_ci == new_ci - 1`).
+    """
     zero = torch.zeros((), device=device, dtype=torch.float32)
     rep_terms: list[torch.Tensor] = []
     noop_terms: list[torch.Tensor] = []
 
     r_by_step = {c_idx: r_dict for c_idx, r_dict in step_r_mat_records}
+    l_by_step = {c_idx: l_dict for c_idx, l_dict in (step_logit_records or ())}
+    prov_by_step = {c_idx: p_dict for c_idx, p_dict in (step_row_prov_records or ())}
 
     for b_i, s2 in enumerate(episodes):
         spec = s2.update_spec
@@ -330,10 +372,19 @@ def compute_replace_and_noop_loss(
         if new_ci not in r_by_step:
             continue
         r_dict = r_by_step[new_ci]
+        l_dict = l_by_step.get(new_ci, {})
+        p_dict = prov_by_step.get(new_ci, {})
 
         if bool(spec.get("is_noop", False)):
-            for r_mat in r_dict.values():
-                noop_terms.append(r_mat[b_i].max(dim=-1).values.mean())
+            if use_logit_bce and l_dict:
+                for l_mat in l_dict.values():
+                    col_l = l_mat[b_i].float().max(dim=-1).values
+                    noop_terms.append(
+                        F.binary_cross_entropy_with_logits(col_l, torch.zeros_like(col_l))
+                    )
+            else:
+                for r_mat in r_dict.values():
+                    noop_terms.append(r_mat[b_i].max(dim=-1).values.mean())
             continue
 
         old_key = (b_i, old_ci)
@@ -360,7 +411,6 @@ def compute_replace_and_noop_loss(
         for lname, r_mat in r_dict.items():
             if lname not in old_layers or lname not in new_layers:
                 continue
-            r_b = r_mat[b_i].clamp(1e-5, 1.0 - 1e-5)  # (R_old, Q_new)
             ak_new = new_layers[lname][1].detach()  # (Q_new, T_new)
             t_new_len = min(ak_new.shape[-1], m_new.shape[0])
             w_new = (ak_new[:, :t_new_len] * m_new[:t_new_len].unsqueeze(0)).sum(dim=-1)
@@ -374,29 +424,70 @@ def compute_replace_and_noop_loss(
             t_new[top_new_idx] = (w_new[top_new_idx] > 0.02).float()
             if t_new.sum().item() <= 0.0:
                 continue
-
-            col_prob = r_b.max(dim=0).values  # (Q_new,)
             pos_mask = t_new > 0.5
             neg_mask = ~pos_mask
-            pos_bce = -torch.log(col_prob[pos_mask]).mean()
-            neg_bce = -torch.log(1.0 - col_prob[neg_mask]).mean() if bool(neg_mask.any().item()) else zero
-            rep_terms.append(0.5 * (pos_bce + neg_bce))
 
-            # If old chunk was directly preceding (N=2 or old_ci == new_ci - 1), also supervise old row marginal!
-            if old_ci == new_ci - 1 and r_b.shape[0] == old_layers[lname][1].shape[0]:
+            if use_logit_bce and lname in l_dict:
+                l_b = l_dict[lname][b_i].float()  # (R_old, Q_new)
+                col_logit = l_b.max(dim=0).values
+                pos_bce = F.binary_cross_entropy_with_logits(col_logit[pos_mask], torch.ones_like(col_logit[pos_mask]))
+                neg_bce = (
+                    F.binary_cross_entropy_with_logits(col_logit[neg_mask], torch.zeros_like(col_logit[neg_mask]))
+                    if bool(neg_mask.any().item())
+                    else zero
+                )
+                rep_terms.append(0.5 * (pos_bce + neg_bce))
+
+                # Exact provenance-aligned row supervision for ANY old_ci!
                 ak_old = old_layers[lname][1].detach()
                 t_old_len = min(ak_old.shape[-1], m_old.shape[0])
-                w_old = (ak_old[:, :t_old_len] * m_old[:t_old_len].unsqueeze(0)).sum(dim=-1)
-                if w_old.max().item() > 0.02:
-                    top_old_idx = torch.topk(w_old, k=min(k_rep, w_old.shape[0])).indices
-                    t_old = torch.zeros_like(w_old)
-                    t_old[top_old_idx] = (w_old[top_old_idx] > 0.02).float()
-                    row_prob = r_b.max(dim=1).values
-                    op_m = t_old > 0.5
-                    on_m = ~op_m
-                    r_pos = -torch.log(row_prob[op_m]).mean()
-                    r_neg = -torch.log(1.0 - row_prob[on_m]).mean() if bool(on_m.any().item()) else zero
-                    rep_terms.append(0.5 * (r_pos + r_neg))
+                w_old_cand = (ak_old[:, :t_old_len] * m_old[:t_old_len].unsqueeze(0)).sum(dim=-1)
+                if w_old_cand.max().item() > 0.02:
+                    top_old_cand = torch.topk(w_old_cand, k=min(k_rep, w_old_cand.shape[0])).indices
+                    t_old_cand = torch.zeros_like(w_old_cand)
+                    t_old_cand[top_old_cand] = (w_old_cand[top_old_cand] > 0.02).float()
+                    if lname in p_dict:
+                        row_cid, row_oid = p_dict[lname]
+                        rc_b = row_cid[b_i]
+                        ro_b = row_oid[b_i].clamp(0, t_old_cand.shape[0] - 1)
+                        t_row = torch.where(rc_b == old_ci, t_old_cand[ro_b], torch.zeros_like(rc_b, dtype=torch.float32))
+                    elif old_ci == 0 and new_ci == 1 and l_b.shape[0] == t_old_cand.shape[0]:
+                        t_row = t_old_cand
+                    else:
+                        t_row = None
+                    if t_row is not None and bool((t_row > 0.5).any().item()):
+                        row_logit = l_b.max(dim=1).values
+                        op_m = t_row > 0.5
+                        on_m = ~op_m
+                        r_pos = F.binary_cross_entropy_with_logits(row_logit[op_m], torch.ones_like(row_logit[op_m]))
+                        r_neg = (
+                            F.binary_cross_entropy_with_logits(row_logit[on_m], torch.zeros_like(row_logit[on_m]))
+                            if bool(on_m.any().item())
+                            else zero
+                        )
+                        rep_terms.append(0.5 * (r_pos + r_neg))
+            else:
+                r_b = r_mat[b_i].clamp(1e-5, 1.0 - 1e-5)  # (R_old, Q_new)
+                col_prob = r_b.max(dim=0).values  # (Q_new,)
+                pos_bce = -torch.log(col_prob[pos_mask]).mean()
+                neg_bce = -torch.log(1.0 - col_prob[neg_mask]).mean() if bool(neg_mask.any().item()) else zero
+                rep_terms.append(0.5 * (pos_bce + neg_bce))
+
+                # Legacy row supervision (preserved when use_logit_bce=False)
+                if old_ci == new_ci - 1 and r_b.shape[0] == old_layers[lname][1].shape[0]:
+                    ak_old = old_layers[lname][1].detach()
+                    t_old_len = min(ak_old.shape[-1], m_old.shape[0])
+                    w_old = (ak_old[:, :t_old_len] * m_old[:t_old_len].unsqueeze(0)).sum(dim=-1)
+                    if w_old.max().item() > 0.02:
+                        top_old_idx = torch.topk(w_old, k=min(k_rep, w_old.shape[0])).indices
+                        t_old = torch.zeros_like(w_old)
+                        t_old[top_old_idx] = (w_old[top_old_idx] > 0.02).float()
+                        row_prob = r_b.max(dim=1).values
+                        op_m = t_old > 0.5
+                        on_m = ~op_m
+                        r_pos = -torch.log(row_prob[op_m]).mean()
+                        r_neg = -torch.log(1.0 - row_prob[on_m]).mean() if bool(on_m.any().item()) else zero
+                        rep_terms.append(0.5 * (r_pos + r_neg))
 
     l_rep = torch.stack(rep_terms).mean() if rep_terms else zero
     l_noop = torch.stack(noop_terms).mean() if noop_terms else zero

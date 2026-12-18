@@ -45,8 +45,13 @@ class DynamicLayerState:
     cand_alpha_key: Optional[torch.Tensor] = None  # ephemeral (batch, r_cand, seq_len) for L_match
     cand_k_tilde: Optional[torch.Tensor] = None  # ephemeral (batch, r_cand, in_feat) for L_orth / L_center
     replace_r_mat: Optional[torch.Tensor] = None  # ephemeral (batch, r_old, r_cand) atomic replace scores
+    replace_logit_mat: Optional[torch.Tensor] = None  # ephemeral (batch, r_old, r_cand) FP32 replace logits
     replace_sim_e: Optional[torch.Tensor] = None  # ephemeral (batch, r_old, r_cand) conflict cosine sims
     replace_rate: Optional[float] = None  # ephemeral scalar fraction of old slots hard-replaced
+    slot_chunk_id: Optional[torch.Tensor] = None  # ephemeral int64 (batch, r_cur) provenance chunk index
+    slot_orig_idx: Optional[torch.Tensor] = None  # ephemeral int64 (batch, r_cur) provenance candidate slot idx
+    prev_slot_chunk_id: Optional[torch.Tensor] = None  # ephemeral int64 (batch, r_old) pre-update row provenance
+    prev_slot_orig_idx: Optional[torch.Tensor] = None  # ephemeral int64 (batch, r_old) pre-update row orig idx
 
 
 class DynamicMemoryState:
@@ -66,6 +71,8 @@ class DynamicMemoryState:
         min_write_loss: Optional[torch.Tensor] = None,
         latent_state: Optional[torch.Tensor] = None,
         attn_diversity_loss: Optional[torch.Tensor] = None,
+        write_gate_logits: Optional[torch.Tensor] = None,
+        write_mode: Optional[torch.Tensor] = None,
     ) -> None:
         self.layers: dict[str, DynamicLayerState] = layers or {}
         self.write_sparsity: Optional[torch.Tensor] = write_sparsity
@@ -79,6 +86,8 @@ class DynamicMemoryState:
         self.min_write_loss: Optional[torch.Tensor] = min_write_loss
         self.latent_state: Optional[torch.Tensor] = latent_state
         self.attn_diversity_loss: Optional[torch.Tensor] = attn_diversity_loss
+        self.write_gate_logits: Optional[torch.Tensor] = write_gate_logits
+        self.write_mode: Optional[torch.Tensor] = write_mode
 
     @property
     def num_layers(self) -> int:
@@ -112,8 +121,8 @@ class DynamicMemoryState:
     def persistent_memory_mib(self) -> float:
         return self.persistent_memory_bytes() / (1024.0 * 1024.0)
 
-    def strip_ephemeral(self) -> "DynamicMemoryState":
-        """Return a copy holding ONLY persistent (K_bank, V_raw) tensors."""
+    def strip_ephemeral(self, keep_provenance: bool = False) -> "DynamicMemoryState":
+        """Return a copy holding ONLY persistent (K_bank, V_raw) tensors (plus optional slot_chunk_id)."""
         return DynamicMemoryState(
             layers={
                 name: DynamicLayerState(
@@ -121,6 +130,8 @@ class DynamicMemoryState:
                     A=None,
                     K_bank=st.K_bank,
                     V_raw=st.V_raw,
+                    slot_chunk_id=st.slot_chunk_id if keep_provenance else None,
+                    slot_orig_idx=st.slot_orig_idx if keep_provenance else None,
                 )
                 for name, st in self.layers.items()
             }
@@ -203,6 +214,12 @@ class DynamicMemoryState:
                     else None,
                     E_bank=st.E_bank.to(device=device, dtype=dtype)
                     if st.E_bank is not None
+                    else None,
+                    slot_chunk_id=st.slot_chunk_id.to(device=device)
+                    if st.slot_chunk_id is not None
+                    else None,
+                    slot_orig_idx=st.slot_orig_idx.to(device=device)
+                    if st.slot_orig_idx is not None
                     else None,
                 )
                 for name, st in self.layers.items()
@@ -388,6 +405,21 @@ class DynamicLoRAManager:
         self.mode: str = "student"  # "base" or "student"
         self.memory: Optional[DynamicMemoryState] = None
         self.enable_static: bool = True
+        self.record_resonance: bool = False
+        self._resonance_ratios: list[torch.Tensor] = []
+
+    @contextmanager
+    def capture_resonance(self) -> Iterator[list[torch.Tensor]]:
+        """Record per-layer last-token ||dyn_out|| / (||base_out|| + 1e-6) ratios with zero extra passes."""
+        prev = self.record_resonance
+        buf: list[torch.Tensor] = []
+        self._resonance_ratios = buf
+        self.record_resonance = True
+        try:
+            yield buf
+        finally:
+            self.record_resonance = prev
+            self._resonance_ratios = []
 
     @contextmanager
     def base_only(self) -> Iterator[None]:
@@ -530,6 +562,17 @@ class DynamicLoRALinear(nn.Module):
             dyn_out = torch.einsum("btr,bor->bto", h, B_t)
             if squeeze_out:
                 dyn_out = dyn_out.squeeze(1)
+            if self.manager.record_resonance:
+                with torch.no_grad():
+                    if dyn_out.dim() == 3:
+                        d_last = dyn_out[:, -1, :].float().norm(dim=-1)
+                        b_last = out[:, -1, :].float().norm(dim=-1)
+                    else:
+                        d_last = dyn_out.float().norm(dim=-1)
+                        b_last = out.float().norm(dim=-1)
+                    self.manager._resonance_ratios.append(
+                        (self.dynamic_scale * d_last) / (b_last + 1e-6)
+                    )
             out = out + self.dynamic_scale * dyn_out
 
         return out

@@ -1,163 +1,168 @@
 # Dynamic Context Matrix (DCM)
 
-Research implementation for representing conversation history in Transformer-based LLMs as fixed-size, conversation-specific dynamic low-rank weight matrices (`Dynamic LoRA`) instead of a growing KV cache.
+Research implementation for giving LLM agents a **fixed-size parametric working memory (`kv_bank` Dynamic LoRA)** instead of an unbounded KV cache or lossy `/compact` summaries.
 
-See [dynamic-context-matrix.md](dynamic-context-matrix.md) for the full architectural proposal.
+See [dynamic-context-matrix.md](dynamic-context-matrix.md) for the original architectural proposal and [docs/lor_hikaye.html](docs/lor_hikaye.html) for the visual project narrative.
 
-## Why `Qwen/Qwen3-0.6B` (and `Qwen/Qwen3-1.7B`)?
+---
 
-* **Pure dense Transformer architecture:** `Qwen3-0.6B` and `Qwen3-1.7B` use standard GQA + SwiGLU layers. (Hybrid models with built-in linear-attention/DeltaNet recurrent states such as `Qwen3.5` would confound the KV-cache vs. Dynamic LoRA comparison, so pure KV-cache `Qwen3` provides a clean baseline.)
-* **Fast iteration + single-flag scaling:** Validate the mechanism on `Qwen/Qwen3-0.6B` in minutes, then scale up by passing `--model-name Qwen/Qwen3-1.7B`.
-* **Instruct + `enable_thinking=False`:** Uses the Instruct variant with thinking disabled (`enable_thinking=False`) so the full-context Teacher produces clean, direct target distributions during distillation.
+## Current Status & Active Roadmap (Where We Are Now)
+
+* **Completed & Closed — `Qwen/Qwen3-0.6B` Mechanism Proof (Stages 2B → 3A → 3A.1 → 3B v3.1):**
+  * Fixed **`5.250 MiB`** BF16 `kv_bank` (`V32 + Up8`, partitioned into protected `PIN` + working `FREE` slots) with a hardened 3-way write gate (`SKIP / FREE / PIN`).
+  * Causally verified **policy/state tracking** (`KV-Swap` across all 3 task families, `p < 10^-4`), **Parametric Feeling-of-Knowing** (`94.0–96.7%` AUROC with zero retrieval), and **hybrid RAM+Disk separation** (`KV-ON` for active policy decisions, `KV-OFF` + provenance lookup for verbatim literals).
+* **Completed — Untrained `Qwen/Qwen3-8B` Headroom Diagnostic:**
+  * Confirmed that on short `N=64` (~2.2K tok) synthetic traces, base `Qwen3-8B` already reaches `96.9%` with `full_raw_history`, while fixed low-budget (`~152 tok`) `oracle_gated_recency` RAG collapses to `59.4%` (`-37.5 pp` headroom).
+* **In Progress — Stage 4: True Long-Horizon (`5+ /compact` Cycles) + Colab A100 `Qwen3-8B` DCM:**
+  1. **5+ Compaction Long-Horizon Benchmark (`30K–60K+` tok):** Realistic multi-phase coding/ops agent sessions (diffs, test logs, rule updates, dead-end rejections, prompt-injection logs) forcing **at least 5–6 iterative `/compact` cycles**, directly comparing base `Qwen3-8B + Iterative /compact`, `/compact + RAG`, `Full History`, and **`Qwen3-8B + DCM`** (`10.125 MiB` fixed state, zero compaction).
+  2. **Colab A100 Native `Qwen/Qwen3-8B` DCM Training:** Frozen BF16 backbone (`15.26 GB` VRAM) + student gradient checkpointing, 18 stride-2 layers (`[1, 3, ..., 35]`), `v_proj r=32 (16 PIN + 16 FREE)` + `up_proj r=8 (4 PIN + 4 FREE)` = **`10.125 MiB` fixed `kv_bank`** (455× smaller than a 32K KV cache).
+* **Planned Next — `9B` Backbone Scaling:** After validating `Qwen3-8B` on the 5+ compaction benchmark, port and evaluate DCM on a **`9B`-class** backbone.
+
+---
+
+## Key Verified Results (`Qwen/Qwen3-0.6B`, Stage 3B v3.1 Closure)
+
+### 1. Parametric Feeling-of-Knowing (Zero Retrieval, 50/50 Template-Matched `p3 vs p4` Slice)
+Only Pass-1 `h_last` is read (no Pass-2 retrieval) to detect whether a detail was ever stated in history (`d50` metric):
+
+| Condition | N=8 AUC (BalAcc) | N=16 AUC (BalAcc) | N=32 AUC (BalAcc) | N=64 AUC (BalAcc) |
+| :--- | :---: | :---: | :---: | :---: |
+| `q_only_kv_off` (question only, KV-OFF) | 58.9% (50.0%) | 41.3% (41.7%) | 71.9% (62.5%) | 58.9% (54.2%) |
+| `ctx2_kv_off` (last 2 steps, KV-OFF) | 68.1% (58.3%) | 49.5% (52.1%) | 71.3% (62.5%) | 62.1% (54.2%) |
+| `ctx2_unrelated_kv` (wrong episode's `kv_bank`) | 61.1% (59.4%) | 53.2% (49.0%) | 46.0% (44.8%) | 43.1% (49.0%) |
+| **`ctx2_correct_kv` (own 5.25 MiB `kv_bank`)** | **95.0% (83.3%)** | **96.7% (93.8%)** | **94.0% (90.6%)** | **95.6% (83.3%)** |
+
+Paired twin-clustered bootstrap vs `ctx2_kv_off` and `ctx2_unrelated_kv`: `+24.0..+45.8 pp` across all horizons (`p <= 0.0008`).
+
+### 2. Causal `KV-Swap` Across All 3 Task Families (`N=64`, 24 Twin Pairs, Fixed Pass-2 Retrieval)
+Holding the retrieved Pass-2 text identical and swapping only the 5.25 MiB `kv_bank`:
+
+| KV Condition | `ACT_CHOICE` | `Updated` | `Constraint` | `ACT_ARG` | `ConFlipToTwin` |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **`correct_kv` (own `kv_bank`)** | **71.9%** | **66.7%** | **77.1%** | 56.2% | 0.0% |
+| `zero_kv` (`KV-OFF`) | 53.1% | 56.2% | 50.0% | **62.5%** | 8.1% |
+| `unrelated_kv` (other episode) | 51.0% | 54.2% | 47.9% | 15.6% | 10.8% |
+| `twin_kv` (counterfactual twin) | 50.0% | 58.3% | 41.7% | 2.1% | 35.1% |
+
+* `correct_kv - zero_kv` Choice: **`+18.8 pp [+9.4, +28.1]`** (`p < 10^-4`); `correct_kv - unrelated_kv`: **`+20.8 pp [+12.5, +30.2]`** (`p < 10^-4`).
+* Per-family `Choice` (`own / zero`): `constrained_planner` `68.8% / 37.5%`, `repo_tracker` `62.5% / 40.6%`, `ops_deploy` `84.4% / 81.2%`.
+* Clean double dissociation: **`KV-ON`** drives active policy/constraint decisions (`ACT_CHOICE`), while **`KV-OFF`** preserves verbatim literal copying (`ACT_ARG`).
+
+### 3. Heavy Write-Load Efficiency & Noise-Robust Abstention (`N=64`, `K=5..40`, Zero Truncation)
+
+| Policy | Context Tokens (`K=40`) | `K=5` DS (AbsF1) | `K=10` DS (AbsF1) | `K=20` DS (AbsF1) | `K=40` DS (AbsF1) |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| `gated_recency_rag` (`grec_mlp_abstain`) | 156 tok | 50.0% (85.7%) | 50.0% (53.3%) | 54.2% (89.8%) | 70.8% (95.7%) |
+| `gated_text` (all non-SKIP history) | **1,436 tok** | 75.0% (—) | 64.6% (—) | 72.9% (—) | 81.2% (—) |
+| **`static_choice_on_arg_off` + `dcm_res_ev`** | **157 tok (9.1× less)** | 62.5% (84.2%) | 64.6% (**83.6%**) | 62.5% (**94.1%**) | **83.3% (100.0%)** |
+| **`dcm_3way_scalars` (no `h_last`, no `kind`)** | **157 tok (9.1× less)** | 62.5% (84.2%) | **66.7% (83.6%)** | 56.2% (**94.1%**) | **81.2% (100.0%)** |
+
+On locked test (`N=8..64`), `static_choice_on_arg_off` beats `gated_recency_rag` at every horizon (`+6.2..+15.6 pp`, all `p <= 0.032`), and `dcm_res_ev_abstain` reaches **95.8% AUROC** (`D50 F1 = 100.0%`) at `N=64` vs `89.8%` for `grec_mlp_abstain`.
+
+### 4. Untrained `Qwen/Qwen3-8B` BF16 Headroom Diagnostic (`N=8..64` & `K=40`)
+
+| Condition (Base `Qwen3-8B`, Zero DCM Training) | Avg Tokens | N=8 DS | N=16 DS | N=32 DS | N=64 DS | `K=40` DS (Tokens) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `no_memory` (last 2 steps) | 74 | 4.2% | 1.0% | 3.1% | 5.2% | — |
+| `bm25_rag` (`top-2`) | 153 | 62.5% | 63.5% | 58.3% | 59.4% | 64.6% (158t, Poi 27.8%) |
+| `gated_recency_06b` (`top-2`) | 152 | 59.4% | 59.4% | 55.2% | 53.1% | 79.2% (156t, Poi 5.6%) |
+| `oracle_gated_recency` (`top-2`) | 152 | 63.5% | 62.5% | 59.4% | 59.4% | 89.6% (155t) |
+| `gated_text_06b` (all non-SKIP) | 315 | 93.8% | 96.9% | 94.8% | 92.7% | 93.8% (1,436t) |
+| `full_raw_history` (all raw turns, ~2.2K tok) | 988 | 93.8% | 96.9% | 95.8% | 96.9% | 93.8% (2,205t) |
+
+This directly motivates **Stage 4**: 2.2K tokens is still short context for an 8B model (`full_raw_history = 96.9%`), whereas a fixed low-token budget leaves a **37.5 pp gap** — the decisive arena for `Qwen3-8B + DCM` is **true long-horizon (`5+ /compact` cycles, `30K–60K+` tok)** where raw context overflows and iterative `/compact` degrades.
+
+---
 
 ## Repository Structure
 
 ```text
 lor/
-├── dynamic-context-matrix.md          # Research proposal
-├── pyproject.toml
-├── requirements.txt
+├── dynamic-context-matrix.md               # Research proposal
+├── docs/                                   # Visual story & mathematical atlas
 ├── configs/
-│   ├── phase0_sanity.yaml             # Phase 0: Upper-bound capacity sanity check
-│   ├── phase1_singleshot.yaml         # Phase 1 v1 baseline (fixed_a, single-QA)
-│   ├── phase1_v2_easy.yaml            # Phase 1 v2a: Perceiver writer + Static LoRA (easy)
-│   ├── phase1_v2_hard.yaml            # Phase 1 v2b: Perceiver writer on full multi-task data
-│   ├── phase1_v3_direct_kv.yaml       # Phase 1 v3: DirectKVMemoryWriter + static_rank=0
-│   ├── phase1_v4_bidir_kv.yaml        # Phase 1 v4a: Slot-level bidir mixing + k_proj/v_proj
-│   ├── phase1_v4_hard.yaml            # Phase 1 v4b: Warm-start on key_value/fact_update/multi_hop
-│   ├── phase1_v5_whitened_kv.yaml     # Phase 1 v5a (Primary): Gram-whitened keys + token-level bidir encoder
-│   ├── phase1_v5_hard.yaml            # Phase 1 v5b: Warm-start on key_value/fact_update/multi_hop
-│   ├── phase2_recurrent_v1.yaml       # Phase 2 v1: Recurrent multi-chunk baseline
-│   ├── phase2_recurrent_v2.yaml       # Phase 2 v2: Slot-bank recurrence + state erasure
-│   ├── phase2_recurrent_v3.yaml       # Phase 2 v3: Decoupled key router + folded metric
-│   ├── phase2_recurrent_v4.yaml       # Phase 2 v4: 96-slot top-12 eviction-free bank + key orthogonality
-│   ├── phase2_recurrent_v5.yaml       # Phase 2 v5: Dual-target (v_proj + mlp.up_proj) 128-slot bank
-│   ├── phase2_recurrent_v6.yaml       # Phase 2 v6: Pre-topk budget + distractor gate + dead-zone erase + span conv
-│   └── phase2_recurrent_v7.yaml       # Phase 2 v7: Goldilocks top-12 + targeted distractor loss + dead-zone erase
+│   ├── stage3a_full.yaml                   # Stage 3A: Goal-conditioned PIN/FREE kv_bank
+│   ├── stage3a_stab.yaml                   # Stage 3A: Stabilization control (no write gate)
+│   ├── phase4_s2b_b5_main.yaml             # Stage 2B (B5): EMA centering + atomic replace
+│   └── phase0..phase2_*.yaml               # Historical Phase 0-2 configs
 ├── src/dcm/
-│   ├── config.py                      # YAML <-> dataclass configuration
-│   ├── dynamic_lora.py                # Static + Dynamic LoRA layers and Memory State
-│   ├── memory_writer.py               # PerceiverMemoryWriter & DirectKVMemoryWriter
-│   ├── model.py                       # DCMModel (Teacher/Student/Encoder + target pre-hooks)
-│   ├── losses.py                      # Top-k KL distillation + NTP loss
+│   ├── config.py                           # YAML <-> dataclass configuration
+│   ├── dynamic_lora.py                     # Dynamic LoRA layers & fixed-byte DynamicMemoryState
+│   ├── memory_writer.py                    # DirectKVMemoryWriter, PIN/FREE slots, 3-way write gate
+│   ├── model.py                            # DCMModel (Teacher/Student/Encoder + grad checkpointing)
+│   ├── lookup_router.py                    # Provenance retrieval, normalized BM25, FoK & 3-way router
+│   ├── stage2b_losses.py                   # L_thin, replace BCE, provenance regularization
 │   └── data/
-│       ├── synthetic.py               # Zero-leakage streaming single-chunk multi-QA generator
-│       ├── multi_chunk.py             # Multi-chunk episodic recall/update/multi-hop generator
-│       └── world_cities_train.txt     # Disjoint city/entity vocabulary for multi-chunk tasks
+│       ├── agent_ledger.py                 # Twin-pair long-horizon agent ledger generator
+│       ├── stage3b_data.py                 # Leak-free balanced 50/50 detail + K=5..40 + Exact-ID OOD
+│       ├── synthetic.py                    # Single-chunk multi-QA generator
+│       └── multi_chunk.py                  # Multi-chunk episodic recall/update/multi-hop generator
 ├── scripts/
-│   ├── phase0_sanity.py               # Phase 0 capacity sanity check script
-│   ├── train_phase1.py                # Phase 1 training script (includes Swapped-Memory control)
-│   ├── eval_baselines.py              # Phase 1 evaluation + X-Ray eval
-│   ├── train_phase2.py                # Phase 2 recurrent multi-chunk training script
-│   ├── eval_phase2.py                 # Phase 2 evaluation (Full Context / Sliding Window / Swapped / DCM)
-│   ├── diag_phase2.py                 # 6-probe key geometry, salience, slot age, and error diagnostics
-│   └── demo_interactive.py            # Interactive memory-writing demo
-├── notebooks/
-│   └── colab_g4_quickstart.ipynb      # Colab G4 (RTX PRO 6000) quickstart notebook
+│   ├── train_stage3a.py                    # Stage 3A training (PIN/FREE + BPTT + BF16 roundtrip)
+│   ├── train_stage3a_harden.py             # Stage 3A.1 frozen-kv_bank OOD write-gate hardening
+│   ├── run_stage3b.py                      # Stage 3B v3 router, abstainer & KV-swap pipeline
+│   ├── eval_stage3b_v31_closure.py         # Stage 3B v3.1 forensic closure (FoK, 3-fam KV-swap, CIs)
+│   ├── eval_qwen8b_headroom.py             # Untrained Qwen/Qwen3-8B BF16 headroom benchmark
+│   ├── eval_agent_ledger.py                # Agent ledger evaluator + baselines (BM25, compact, etc.)
+│   └── train_stage2_kvbank.py              # Stage 2B B5 kv_bank trainer
+├── eval_manifests/                         # Locked val/test episode manifests
 └── tests/
-    ├── test_synthetic_data.py         # Single-chunk data generator unit tests
-    ├── test_multi_chunk_data.py       # Multi-chunk episode & disjointness unit tests
-    └── test_slot_bank_math.py         # Slot-bank erasure, whitening, and orthogonality unit tests
+    ├── test_agent_ledger.py                # Agent ledger & leakage checks
+    ├── test_stage3a_writer.py              # PIN/FREE write gate & memory invariance tests
+    └── test_*.py                           # Data & slot-bank math unit tests
 ```
 
-## Running on Colab G4 (RTX PRO 6000)
+## Quickstart
 
-1. Open [notebooks/colab_g4_quickstart.ipynb](notebooks/colab_g4_quickstart.ipynb) in Google Colab and select **G4 GPU** (or A100/L4) as the runtime.
-2. Or clone and install manually:
-   ```bash
-   git clone https://github.com/LibirSoft/lorLLM.git
-   cd lorLLM
-   pip install -r requirements.txt
-   pip install -e . --no-deps
-   ```
-3. **Phase 0 — Capacity sanity check (no Memory Writer):**
-   ```bash
-   python3 scripts/phase0_sanity.py --config configs/phase0_sanity.yaml
-   ```
-4. **Phase 1 v5a (Primary) — Gram-Whitened Keys + Token-Level Bidir Encoder (`static_rank=0`):**
-   ```bash
-   python3 scripts/train_phase1.py --config configs/phase1_v5_whitened_kv.yaml
-   python3 scripts/eval_baselines.py --config configs/phase1_v5_whitened_kv.yaml --checkpoint runs/phase1_v5_whitened_kv/best.pt
-   ```
-5. **Phase 1 v5b — Full Multi-Task Curriculum (`key_value`, `fact_update`, `multi_hop`):**
-   ```bash
-   python3 scripts/train_phase1.py --config configs/phase1_v5_hard.yaml
-   python3 scripts/eval_baselines.py --config configs/phase1_v5_hard.yaml --checkpoint runs/phase1_v5_hard/best.pt
-   ```
-   True parametric memory transfer is verified when **DCM EM >> Swapped Memory EM** and **DCM LM << Swapped Memory LM**.
+```bash
+git clone https://github.com/LibirSoft/lorLLM.git
+cd lorLLM
+pip install -r requirements.txt
+pip install -e . --no-deps
 
-6. **Phase 2 — Recurrent Multi-Chunk Training & Diagnostics (`v4` / `v7`):**
-   ```bash
-   python3 scripts/train_phase2.py --config configs/phase2_recurrent_v7.yaml
-   python3 scripts/eval_phase2.py --config configs/phase2_recurrent_v7.yaml --checkpoint runs/phase2_recurrent_v7/last.pt --benchmark-version v3
-   python3 scripts/diag_phase2.py --config configs/phase2_recurrent_v7.yaml --checkpoint runs/phase2_recurrent_v7/last.pt --split test --num-episodes 40 --eval-chunks 4 8 --benchmark-version v3
-   ```
+# Run unit tests
+PYTHONPATH=src:. python3 -m unittest tests/test_agent_ledger.py tests/test_stage3a_writer.py
 
-To run any script with `Qwen/Qwen3-1.7B`, pass `--model-name Qwen/Qwen3-1.7B`.
+# Stage 3A training & OOD write-gate hardening (0.6B)
+PYTHONPATH=src:. python3 scripts/train_stage3a.py --config configs/stage3a_full.yaml
+PYTHONPATH=src:. python3 scripts/train_stage3a_harden.py --config configs/stage3a_full.yaml --init-ckpt runs/stage3a_full/best.pt
 
-## How DCM Works (Matrices, Direction Vectors & Latent Reasoning)
+# Stage 3B v3.1 forensic closure (FoK + 3-family KV-Swap + clean abstention)
+PYTHONPATH=src:. python3 scripts/eval_stage3b_v31_closure.py
 
-DCM separates **how memories are written** (offline-trained hypernetwork weights) from **what is remembered in a conversation** (online-generated dynamic low-rank matrices inside `DynamicMemoryState`), while keeping the base LLM (`Qwen/Qwen3-0.6B`) completely frozen:
-
-```
-  Context Chunk t ─► Frozen Base LLM (base_only + pre-hooks) ─► h_in, h_last_ctx
-                                                                      │
-                                                                      ▼
-  Previous Slot Bank (K_old, V_old, u_old, age_old, E_old) ──► DirectKVMemoryWriter
-                                                                 ├─► Decoupled Value/Key Routing
-                                                                 ├─► Value-Free Erase Gate (E_bank)
-                                                                 ├─► Folded Metric + Gram Whitening
-                                                                 ▼
-                                                         Session Matrices (A_t, B_t)
-                                                                 │
-                                                                 ▼
-  Query Forward ─► y = W_base x + (alpha_d / r_d) B_t (A_t x)  ──► Target Modules (v_proj, up_proj)
+# Untrained Qwen/Qwen3-8B headroom evaluation
+PYTHONPATH=src:. python3 scripts/eval_qwen8b_headroom.py
 ```
 
-### 1. Static Hypernetwork vs. Dynamic Session Matrices `(A_t, B_t)`
-- **Static Writer Weights (`DirectKVMemoryWriter`)**: Trained once offline with top-k KL distillation and next-token prediction against a full-context Teacher, then frozen at inference. These weights learn *how* to parse chunks into key-value adapters across target layers (`chunk_bidir_encoder`, `router_*`, `key_router_*`, `key_projs`, `val_projs`, `b_gates`, `erase_key_projs`, `key_metric_*`). (In `phase2_recurrent_v3..v5`, `static_rank` is `0`, so no static adapter sits on top of the frozen base model at inference — only the dynamically written `(A_t, B_t)` matrices carry session state.)
-- **Dynamic Session Matrices `(A_t, B_t)` (`DynamicLayerState`)**: Computed in a single forward pass per chunk `t` with **zero test-time backpropagation**. Each wrapped projection (`DynamicLoRALinear`) stores a rank-`r_cur` bank whose columns in `B_t` hold target **value deltas** and whose rows in `A_t` act as whitened **address/key detectors**. At query time, `h = x A_t^T` measures activation alignment with stored keys, and `B_t h` injects the retrieved values into `self_attn.v_proj` (and `mlp.up_proj` in Phase 2 `v5`).
+---
 
-### 2. Direction Vectors & Interference Suppression
-1. **Decoupled Value-to-Key Routing**: Write queries (`num_write_queries=32`, conditioned on layer/suffix embeddings and Gaussian positional priors) first attend over the chunk (`logits`) with learnable router temperatures (`router_log_temp`) to pool **what** value content (`v_pool_last`) to store. When `decoupled_key_router=true`, that pooled value drives a second attention pass (`q_key_delta`, `k_key`) to locate **which** entity/key token positions (`alpha_key`) should index it.
-2. **Folded Metric (`P_l`)**: Raw key vectors `a_raw` and whitened retrieval rows are transformed by a low-rank folded linear metric `P_l = I + U_l \hat{V}^T` (`folded_key_metric_rank=128`, Frobenius-normalized via `gamma_rms`), aligning hidden-state directions across layers with retrieval directions before L2-normalization into unit direction vectors `k_cand`.
-3. **Gram Whitening (`(diag(u) G + \lambda I)^{-1}`)**: To prevent cross-slot interference when dozens of facts share a 1024-d space, the writer builds the active slot Gram matrix `G = K_next K_next^T` (using slot usage weights `u_next` and per-layer learned ridge `\lambda >= key_ridge_floor`) and solves `(diag(u) G + \lambda I) \tilde{A} = diag(u) K_next` via `_safe_linalg_solve`, then folds `P_l` and `key_log_scales` into `A_next`. When query activations align with key `i`, whitened rows produce near-diagonal slot responses instead of cross-talk across correlated keys.
-4. **Sparsity, Orthogonality & Value-Free Erasure**: Per-chunk `chunk_write_topk=12` selection + `salience_threshold=0.15` gates (`b_gates`), normalized attention repulsion (`attn_repel_weight`), pairwise key-cosine hinge loss (`key_orth_weight`, `key_orth_margin`), and value-free centered erase keys (`E_bank`, `erase_key_dim=64`) suppress redundant writes and softly decay superseded slots (`usage`) upon updates.
+## How DCM Works (Architecture Summary)
 
-### 3. Latent Reasoning (`cross_chunk_multihop` & `cross_chunk_update`)
-DCM does **not** maintain a cross-chunk text scratchpad or external KV cache. Instead, multi-chunk reasoning occurs in the frozen Transformer's latent residual stream across depth:
-- **Multi-Hop Bridging (`cross_chunk_multihop`)**: Early layers' dynamic `(A_t, B_t)` matrices fire on the query entity (stored from chunk `i`), injecting the intermediate bridge attribute into the hidden residual stream; middle and upper layers then match that updated residual state against keys written from chunk `j`, retrieving the final target answer in a single forward pass.
-- **State Updates (`cross_chunk_update`)**: When a later chunk updates an entity, `E_bank` cosine similarity triggers `sigmoid(tau * (sim - theta))` erasure on the stale slot's `usage` while the new fact occupies fresh high-usage slots (retained under `u_pool - eviction_age_penalty * age_pool`).
+DCM separates **how memories are written** (offline-trained hypernetwork weights) from **what is remembered in a session** (online-generated dynamic low-rank matrices `(A_t, B_t)` inside `DynamicMemoryState`), keeping the base LLM completely frozen:
 
-## Phase 2 Recurrent Results (`Qwen/Qwen3-0.6B`, 40 test episodes / 200 queries per horizon)
+```text
+  Turn t ─► Frozen Base LLM (no_grad) ─► Write Gate (SKIP / FREE / PIN)
+                                               │
+            ┌──────────────────────────────────┴──────────────────────────────────┐
+            │ SKIP: memory untouched (0 writes)                                   │ FREE / PIN: DirectKVMemoryWriter
+            ▼                                                                     ▼
+  Fixed-Byte Session State (PIN + FREE kv_bank, BF16) ◄── Atomic Erase/Write + Gram Whitening
+            │
+            ├──► Pass-1 (KV-ON, ~74 tok): Active policy / Feeling-of-Knowing (95.6% AUROC)
+            └──► Pass-2 (Provenance Top-2, ~152 tok): KV-ON for policy choice / KV-OFF for verbatim copy
+```
+
+* **Zero test-time backprop:** Every turn updates the fixed-byte `(A_t, B_t)` bank in a single forward pass.
+* **PIN / FREE Partitioning:** High-authority rules/goals occupy protected `PIN` slots; volatile working notes occupy `FREE` slots; untrusted tool logs/injections are rejected by the hardened write gate (`SKIP`).
+* **Gram Whitening & Value-Free Erasure:** Active slot keys are whitened via `(diag(u) G + \lambda I)^{-1}` to prevent cross-slot interference, while superseded decisions are softly erased via centered erase keys (`E_bank`).
+
+---
+
+## Historical Phase 2 Recurrent Results (`Qwen/Qwen3-0.6B`, 40 episodes / 200 queries)
 
 | Benchmark / Horizon | Model | Overall EM | `early` | `mid` | `rec` | `upd` | `hop` | `Swapped` | `Stale` | State Mem |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`v3` (`N=4` chunks)** | Sliding Window (Last Chunk) | 36.5% | 0.0% | 0.0% | 97.5% | 60.0% | 25.0% | — | — | 0.00 MiB |
-| **`v3` (`N=4` chunks)** | Phase 2 `v2` (`best.pt`) | 6.5% | — | — | — | — | — | — | — | — |
-| **`v3` (`N=4` chunks)** | Phase 2 `v3` (`best.pt`) | 16.0% | — | — | — | — | — | — | — | — |
-| **`v3` (`N=4` chunks)** | Phase 2 `v4` (`best.pt`) | 36.5% | 45.0% | 32.5% | 50.0% | 45.0% | 10.0% | 0.0% | 2.5% | 10.50 MiB |
-| **`v3` (`N=4` chunks)** | Phase 2 `v5` (`best.pt`) | 42.0% | 55.0% | 35.0% | 50.0% | 47.5% | 22.5% | 0.5% | 7.5% | 31.50 MiB FP32 |
-| **`v3` (`N=4` chunks)** | Phase 2 `v6` (`best.pt`) | 39.5% | 55.0% | 45.0% | 50.0% | 32.5% | 15.0% | 0.0% | 5.0% | 10.50 MiB BF16 |
-| **`v3` (`N=4` chunks)** | Phase 2 `v7` (`best.pt`) | 47.0% | 60.0% | 57.5% | 52.5% | 47.5% | 17.5% | 0.0% | 7.5% | 15.75 MiB BF16 |
-| **`v3` (`N=4` chunks)** | **Phase 2 `v7` (`last.pt`)** | **51.0%** | **62.5%** | 55.0% | **70.0%** | **52.5%** | 15.0% | **0.0%** | 7.5% | 15.75 MiB BF16 |
-| **`v3` (`N=8` zero-shot)** | Sliding Window (Last Chunk) | 25.5% | 0.0% | 0.0% | 95.0% | 32.5% | 0.0% | — | — | 0.00 MiB |
-| **`v3` (`N=8` zero-shot)** | Phase 2 `v2` (`best.pt`) | 7.5% | — | — | — | — | — | — | — | — |
-| **`v3` (`N=8` zero-shot)** | Phase 2 `v3` (`best.pt`) | 15.0% | — | — | — | — | — | — | — | — |
-| **`v3` (`N=8` zero-shot)** | Phase 2 `v4` (`best.pt`) | 27.0% | 20.0% | 7.5% | 22.5% | 50.0% | 35.0% | 0.0% | 0.0% | 21.00 MiB |
-| **`v3` (`N=8` zero-shot)** | Phase 2 `v5` (`best.pt`) | 29.0% | 42.5% | 5.0% | 20.0% | 40.0% | 37.5% | 0.0% | 2.5% | 63.00 MiB FP32 |
-| **`v3` (`N=8` zero-shot)** | Phase 2 `v6` (`best.pt`) | 30.0% | 37.5% | **15.0%** | 15.0% | **55.0%** | 27.5% | 0.0% | 0.0% | 21.00 MiB BF16 |
-| **`v3` (`N=8` zero-shot)** | Phase 2 `v7` (`best.pt`) | 26.0% | 32.5% | 12.5% | 20.0% | 40.0% | 25.0% | 0.0% | 0.0% | 31.50 MiB BF16 |
-| **`v3` (`N=8` zero-shot)** | **Phase 2 `v7` (`last.pt`)** | **36.0%** | **50.0%** | 12.5% | **27.5%** | 47.5% | **42.5%** | **0.0%** | **0.0%** | 31.50 MiB BF16 |
-| **`v2` (`N=4` chunks)** | Sliding Window (Last Chunk) | 35.5% | 0.0% | 0.0% | 92.5% | 57.5% | 27.5% | — | — | 0.00 MiB |
-| **`v2` (`N=4` chunks)** | Phase 2 `v4` (`best.pt`) | 40.5% | 40.0% | 37.5% | 37.5% | 67.5% | 20.0% | 0.0% | 0.0% | — |
-| **`v2` (`N=4` chunks)** | Phase 2 `v5` (`best.pt`) | 45.0% | 57.5% | 35.0% | 32.5% | 67.5% | **32.5%** | 0.0% | 0.0% | 31.50 MiB FP32 |
-| **`v2` (`N=4` chunks)** | Phase 2 `v6` (`best.pt`) | 39.5% | 42.5% | 35.0% | 40.0% | 57.5% | 22.5% | 0.0% | 2.5% | 10.50 MiB BF16 |
-| **`v2` (`N=4` chunks)** | **Phase 2 `v7` (`last.pt`)** | **53.0%** | **70.0%** | **45.0%** | **52.5%** | **70.0%** | 27.5% | **0.0%** | **0.0%** | 15.75 MiB BF16 |
-| **`v2` (`N=8` zero-shot)** | Sliding Window (Last Chunk) | 23.5% | 0.0% | 0.0% | 100.0% | 17.5% | 0.0% | — | — | 0.00 MiB |
-| **`v2` (`N=8` zero-shot)** | Phase 2 `v4` (`best.pt`) | 27.0% | 15.0% | 20.0% | 20.0% | 55.0% | 25.0% | 0.0% | 0.0% | — |
-| **`v2` (`N=8` zero-shot)** | Phase 2 `v5` (`best.pt`) | 40.5% | 45.0% | 25.0% | **30.0%** | 70.0% | **32.5%** | 0.5% | 0.0% | 63.00 MiB FP32 |
-| **`v2` (`N=8` zero-shot)** | Phase 2 `v6` (`best.pt`) | 34.5% | 35.0% | 32.5% | 15.0% | 60.0% | 30.0% | 0.5% | 0.0% | 21.00 MiB BF16 |
-| **`v2` (`N=8` zero-shot)** | **Phase 2 `v7` (`last.pt`)** | **44.0%** | **52.5%** | **37.5%** | 25.0% | **72.5%** | **32.5%** | 0.5% | **0.0%** | 31.50 MiB BF16 |
-
-`Phase 2 v7 (last.pt)` crosses **51.0% EM** on `v3 N=4` (+14.5 pp over Sliding Window, beating the Full-Context Teacher on `early_recall` at **62.5% vs 52.5%**) and **36.0% EM** on `v3 N=8` (+10.5 pp over Sliding Window, `hop=42.5%`, `Stale=0.0%`), while running inference in **7.8–8.0 ms/query** vs Teacher **9.2–12.2 ms/query**. On 6-probe diagnostics (`v3`), solo-chunk `recent_recall` reaches **100.0% (`pin`) / 93.3% (`code`) / 62.5% (`city`)**, `v2` single-update `code` accuracy hits **100.0% (23/23)**, Gram conditioning improves **~6x** over `v5` (`cond p50 = 24.94 / 28.12`), and fact-vs-distractor gate separation stays clean (`0.321 vs 0.089`).
+| `v3` (`N=4` chunks) | Sliding Window | 36.5% | 0.0% | 0.0% | 97.5% | 60.0% | 25.0% | — | — | 0.00 MiB |
+| `v3` (`N=4` chunks) | **Phase 2 `v7` (`last.pt`)** | **51.0%** | **62.5%** | 55.0% | **70.0%** | **52.5%** | 15.0% | **0.0%** | 7.5% | 15.75 MiB BF16 |
+| `v3` (`N=8` zero-shot) | Sliding Window | 25.5% | 0.0% | 0.0% | 95.0% | 32.5% | 0.0% | — | — | 0.00 MiB |
+| `v3` (`N=8` zero-shot) | **Phase 2 `v7` (`last.pt`)** | **36.0%** | **50.0%** | 12.5% | **27.5%** | 47.5% | **42.5%** | **0.0%** | **0.0%** | 31.50 MiB BF16 |
