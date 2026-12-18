@@ -91,7 +91,7 @@ def _run_stage2b_calibration(
 
     writer = dcm.writer
     k_samples: dict[str, list[torch.Tensor]] = {hk: [] for hk, *_ in writer._group_specs}
-    bsz = 16
+    bsz = 2 if writer.hidden_size >= 2048 else 16
     for start in range(0, len(picked), bsz):
         sub = picked[start : start + bsz]
         c_ids, c_mask = _tokenize_chunks(sub, tokenizer, max_chunk_tokens, device)
@@ -980,6 +980,8 @@ def evaluate_stage2(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train Stage 2 fixed-size 5.25 MiB kv_bank")
     parser.add_argument("--config", type=str, default="configs/phase4_s2_v32_up8_kvbank.yaml")
+    parser.add_argument("--output-dir", type=str, default=None)
+    parser.add_argument("--init-from", type=str, default=None)
     parser.add_argument("--max-steps", type=int, default=None)
     parser.add_argument("--eval-every", type=int, default=None)
     parser.add_argument("--batch-size", type=int, default=None)
@@ -987,9 +989,14 @@ def main() -> None:
     parser.add_argument("--freeze-steps", type=int, default=None)
     parser.add_argument("--skip-step0-eval", action="store_true")
     parser.add_argument("--curriculum-step-offset", type=int, default=0)
+    parser.add_argument("--post-calibrate-chunks", type=int, default=0)
     args = parser.parse_args()
 
     cfg = load_config(args.config)
+    if args.output_dir is not None:
+        cfg.train.output_dir = str(args.output_dir)
+    if args.init_from is not None:
+        cfg.train.init_from = str(args.init_from)
     if args.max_steps is not None:
         cfg.train.max_steps = int(args.max_steps)
     if args.eval_every is not None:
@@ -1014,14 +1021,22 @@ def main() -> None:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     base_model, tokenizer = load_base_model_and_tokenizer(cfg.model, device)
     dcm = DCMModel(base_model, cfg)
-    if not cfg.train.init_from:
-        raise ValueError("Stage 2 requires cfg.train.init_from pointing to Stage 1C checkpoint.")
-    extra_init = dcm.load_checkpoint(cfg.train.init_from, strict=False)
-    print(
-        f"[Stage 2] Warm-started from {cfg.train.init_from} (saved step={extra_init.get('step', '?')}) | "
-        f"Writer params={sum(p.numel() for p in dcm.writer_parameters()) / 1e6:.2f}M",
-        flush=True,
-    )
+    if cfg.train.student_grad_checkpointing:
+        dcm.enable_student_gradient_checkpointing()
+        print("[Stage 2] Enabled student gradient checkpointing on frozen base LLM", flush=True)
+    if cfg.train.init_from:
+        extra_init = dcm.load_checkpoint(cfg.train.init_from, strict=False)
+        print(
+            f"[Stage 2] Warm-started from {cfg.train.init_from} (saved step={extra_init.get('step', '?')}) | "
+            f"Writer params={sum(p.numel() for p in dcm.writer_parameters()) / 1e6:.2f}M",
+            flush=True,
+        )
+    else:
+        print(
+            f"[Stage 2] Cold-start training (init_from=None) | "
+            f"Writer params={sum(p.numel() for p in dcm.writer_parameters()) / 1e6:.2f}M",
+            flush=True,
+        )
 
     squad_train = SquadMultiChunkSource(split="train", seed=cfg.data.seed, max_chunk_words=cfg.data.max_chunk_words)
     squad_val = SquadMultiChunkSource(split="val", seed=cfg.data.seed, max_chunk_words=cfg.data.max_chunk_words)
@@ -1618,6 +1633,19 @@ def main() -> None:
 
         if step % cfg.train.eval_every == 0:
             log_eval(step)
+
+    if args.post_calibrate_chunks > 0 and cfg.train.stage2b_mode:
+        _run_stage2b_calibration(
+            dcm=dcm,
+            tokenizer=tokenizer,
+            squad_train=squad_train,
+            max_chunk_tokens=cfg.data.max_chunk_tokens,
+            num_chunks=int(args.post_calibrate_chunks),
+            seed=cfg.data.seed + 555,
+            device=device,
+        )
+        dcm.save_checkpoint(out_dir / "calibrated_last.pt", extra={"step": cfg.train.max_steps, "post_calibrated": True})
+        print(f"[Stage 2B] Saved post-calibrated checkpoint to {out_dir / 'calibrated_last.pt'}", flush=True)
 
 
 if __name__ == "__main__":

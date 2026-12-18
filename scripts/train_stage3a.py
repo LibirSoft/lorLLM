@@ -130,6 +130,24 @@ def _tokenize_goal_left_padded(
         tokenizer.padding_side = orig_side
 
 
+def _forward_last_hidden(
+    dcm: DCMModel,
+    input_ids: torch.Tensor,
+    attention_mask: torch.Tensor,
+    memory: Optional[DynamicMemoryState] = None,
+) -> Optional[torch.Tensor]:
+    """Run backbone without lm_head to avoid huge [B, L, vocab] logit allocations."""
+    backbone = getattr(dcm.base_model, "model", None)
+    lm_head = getattr(dcm.base_model, "lm_head", None)
+    if backbone is None or lm_head is None:
+        return None
+    if memory is None:
+        with torch.no_grad(), dcm.manager.base_only():
+            return backbone(input_ids=input_ids, attention_mask=attention_mask, use_cache=False).last_hidden_state
+    with dcm.manager.with_memory(memory):
+        return backbone(input_ids=input_ids, attention_mask=attention_mask, use_cache=False).last_hidden_state
+
+
 def _compute_arg_kd_lm_loss(
     dcm: DCMModel,
     tokenizer: Any,
@@ -161,12 +179,21 @@ def _compute_arg_kd_lm_loss(
     s_start = len(s_p_ids) - 1
     t_start = len(t_p_ids) - 1
 
-    with torch.no_grad(), dcm.manager.base_only():
-        t_out = dcm.base_model(input_ids=t_full, attention_mask=t_mask, use_cache=False)
-        t_logits = t_out.logits[0, t_start : t_start + n_ans].float()
+    t_hid = _forward_last_hidden(dcm, t_full, t_mask, memory=None)
+    if t_hid is not None:
+        with torch.no_grad():
+            t_logits = dcm.base_model.lm_head(t_hid[0, t_start : t_start + n_ans]).float()
+    else:
+        with torch.no_grad(), dcm.manager.base_only():
+            t_out = dcm.base_model(input_ids=t_full, attention_mask=t_mask, use_cache=False)
+            t_logits = t_out.logits[0, t_start : t_start + n_ans].float()
 
-    s_out = dcm.forward_with_memory(input_ids=s_full, attention_mask=s_mask, memory=mem)
-    s_logits = s_out.logits[0, s_start : s_start + n_ans].float()
+    s_hid = _forward_last_hidden(dcm, s_full, s_mask, memory=mem)
+    if s_hid is not None:
+        s_logits = dcm.base_model.lm_head(s_hid[0, s_start : s_start + n_ans]).float()
+    else:
+        s_out = dcm.forward_with_memory(input_ids=s_full, attention_mask=s_mask, memory=mem)
+        s_logits = s_out.logits[0, s_start : s_start + n_ans].float()
 
     targets = torch.tensor(ans_with_eos, device=device, dtype=torch.long)
     l_lm = F.cross_entropy(s_logits, targets)
@@ -413,11 +440,20 @@ def _run_agent_ledger_episode_loss(
 
             s_enc = tokenizer(s_p, return_tensors="pt", truncation=True, max_length=1280).to(device)
             t_enc = tokenizer(t_p, return_tensors="pt", truncation=True, max_length=1280).to(device)
-            with torch.no_grad(), dcm.manager.base_only():
-                t_out = dcm.base_model(input_ids=t_enc["input_ids"], attention_mask=t_enc["attention_mask"], use_cache=False)
-                t_ll = t_out.logits[0, -1, letter_ids].float()
-            s_out = dcm.forward_with_memory(input_ids=s_enc["input_ids"], attention_mask=s_enc["attention_mask"], memory=mem)
-            s_ll = s_out.logits[0, -1, letter_ids].float()
+            t_hid = _forward_last_hidden(dcm, t_enc["input_ids"], t_enc["attention_mask"], memory=None)
+            if t_hid is not None:
+                with torch.no_grad():
+                    t_ll = dcm.base_model.lm_head(t_hid[0, -1]).float()[letter_ids]
+            else:
+                with torch.no_grad(), dcm.manager.base_only():
+                    t_out = dcm.base_model(input_ids=t_enc["input_ids"], attention_mask=t_enc["attention_mask"], use_cache=False)
+                    t_ll = t_out.logits[0, -1, letter_ids].float()
+            s_hid = _forward_last_hidden(dcm, s_enc["input_ids"], s_enc["attention_mask"], memory=mem)
+            if s_hid is not None:
+                s_ll = dcm.base_model.lm_head(s_hid[0, -1]).float()[letter_ids]
+            else:
+                s_out = dcm.forward_with_memory(input_ids=s_enc["input_ids"], attention_mask=s_enc["attention_mask"], memory=mem)
+                s_ll = s_out.logits[0, -1, letter_ids].float()
 
             l_ce = F.cross_entropy(s_ll.unsqueeze(0), torch.tensor([gold_i], device=device))
             # P1-1: Never distill from a poison-fooled teacher (zero KD if teacher argmax != gold)
@@ -559,17 +595,28 @@ def _compute_arg_kd_lm_loss_batched(
     t_ids, t_msk = _pad_batch(t_seqs)
     mem_b = _select_mem_rows(mem, [ep_indices[i] for i in valid_rows], device)
 
-    with torch.no_grad(), dcm.manager.base_only():
-        t_logits_all = dcm.base_model(input_ids=t_ids, attention_mask=t_msk, use_cache=False).logits
-    s_logits_all = dcm.forward_with_memory(input_ids=s_ids, attention_mask=s_msk, memory=mem_b).logits
+    t_hid_all = _forward_last_hidden(dcm, t_ids, t_msk, memory=None)
+    s_hid_all = _forward_last_hidden(dcm, s_ids, s_msk, memory=mem_b)
+    if t_hid_all is None or s_hid_all is None:
+        with torch.no_grad(), dcm.manager.base_only():
+            t_logits_all = dcm.base_model(input_ids=t_ids, attention_mask=t_msk, use_cache=False).logits
+        s_logits_all = dcm.forward_with_memory(input_ids=s_ids, attention_mask=s_msk, memory=mem_b).logits
+    else:
+        t_logits_all = None
+        s_logits_all = None
 
     arg_terms: list[torch.Tensor] = []
     margin_terms: list[torch.Tensor] = []
     for bi, orig_i in enumerate(valid_rows):
         a_ids, a_eos = ans_lists[bi]
         n_a = len(a_eos)
-        s_log = s_logits_all[bi, s_starts[bi] : s_starts[bi] + n_a].float()
-        t_log = t_logits_all[bi, t_starts[bi] : t_starts[bi] + n_a].float()
+        if t_hid_all is not None and s_hid_all is not None:
+            s_log = dcm.base_model.lm_head(s_hid_all[bi, s_starts[bi] : s_starts[bi] + n_a]).float()
+            with torch.no_grad():
+                t_log = dcm.base_model.lm_head(t_hid_all[bi, t_starts[bi] : t_starts[bi] + n_a]).float()
+        else:
+            s_log = s_logits_all[bi, s_starts[bi] : s_starts[bi] + n_a].float()
+            t_log = t_logits_all[bi, t_starts[bi] : t_starts[bi] + n_a].float()
         tgt = torch.tensor(a_eos, device=device, dtype=torch.long)
         l_lm = F.cross_entropy(s_log, tgt)
         top_vals, top_idx = torch.topk(t_log, k=min(kd_top_k, t_log.shape[-1]), dim=-1)
@@ -807,14 +854,21 @@ def _run_agent_ledger_batch_loss(
         s_enc = tokenizer(ch_s_prompts, return_tensors="pt", padding=True, truncation=True, max_length=1280).to(device)
         t_enc = tokenizer(ch_t_prompts, return_tensors="pt", padding=True, truncation=True, max_length=1280).to(device)
         mem_ch = _select_mem_rows(mem, ch_ep_idxs, device)
-        with torch.no_grad(), dcm.manager.base_only():
-            t_out = dcm.base_model(input_ids=t_enc["input_ids"], attention_mask=t_enc["attention_mask"], use_cache=False)
-        s_out = dcm.forward_with_memory(input_ids=s_enc["input_ids"], attention_mask=s_enc["attention_mask"], memory=mem_ch)
         s_pos = (s_enc["attention_mask"] * torch.arange(s_enc["input_ids"].shape[1], device=device).unsqueeze(0)).argmax(dim=1)
         t_pos = (t_enc["attention_mask"] * torch.arange(t_enc["input_ids"].shape[1], device=device).unsqueeze(0)).argmax(dim=1)
         r_idx = torch.arange(len(ch_s_prompts), device=device)
-        s_ll_all = s_out.logits[r_idx, s_pos][:, letter_ids].float()
-        t_ll_all = t_out.logits[r_idx, t_pos][:, letter_ids].float()
+        t_hid = _forward_last_hidden(dcm, t_enc["input_ids"], t_enc["attention_mask"], memory=None)
+        s_hid = _forward_last_hidden(dcm, s_enc["input_ids"], s_enc["attention_mask"], memory=mem_ch)
+        if t_hid is not None and s_hid is not None:
+            with torch.no_grad():
+                t_ll_all = dcm.base_model.lm_head(t_hid[r_idx, t_pos])[:, letter_ids].float()
+            s_ll_all = dcm.base_model.lm_head(s_hid[r_idx, s_pos])[:, letter_ids].float()
+        else:
+            with torch.no_grad(), dcm.manager.base_only():
+                t_out = dcm.base_model(input_ids=t_enc["input_ids"], attention_mask=t_enc["attention_mask"], use_cache=False)
+            s_out = dcm.forward_with_memory(input_ids=s_enc["input_ids"], attention_mask=s_enc["attention_mask"], memory=mem_ch)
+            s_ll_all = s_out.logits[r_idx, s_pos][:, letter_ids].float()
+            t_ll_all = t_out.logits[r_idx, t_pos][:, letter_ids].float()
         for ci in range(len(ch_s_prompts)):
             s_ll, t_ll, gold_i = s_ll_all[ci], t_ll_all[ci], ch_gold_idxs[ci]
             l_ce = F.cross_entropy(s_ll.unsqueeze(0), torch.tensor([gold_i], device=device))
@@ -1009,20 +1063,27 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Train Stage 3A Goal-Conditioned Working Memory")
     parser.add_argument("--config", type=str, required=True)
     parser.add_argument("--val-manifest", type=str, default="eval_manifests/agent_ledger_val_v1.json")
+    parser.add_argument("--init-from", type=str, default=None)
     parser.add_argument("--max-steps", type=int, default=None)
     parser.add_argument("--eval-every", type=int, default=None)
     parser.add_argument("--output-dir", type=str, default=None)
     parser.add_argument("--replay-ratio", type=float, default=0.25)
     parser.add_argument("--note-dropout", type=float, default=0.75)
+    parser.add_argument("--batch-size", type=int, default=None)
+    parser.add_argument("--skip-step0-eval", action="store_true")
     args = parser.parse_args()
 
     cfg = load_config(args.config)
+    if args.init_from is not None:
+        cfg.train.init_from = args.init_from
     if args.max_steps is not None:
         cfg.train.max_steps = args.max_steps
     if args.eval_every is not None:
         cfg.train.eval_every = args.eval_every
     if args.output_dir is not None:
         cfg.train.output_dir = args.output_dir
+    if args.batch_size is not None:
+        cfg.train.batch_size = args.batch_size
 
     out_dir = Path(cfg.train.output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1032,6 +1093,9 @@ def main() -> None:
 
     base_model, tokenizer = load_base_model_and_tokenizer(cfg.model, device)
     dcm = DCMModel(base_model, cfg)
+    if cfg.train.student_grad_checkpointing:
+        dcm.enable_student_gradient_checkpointing()
+        print("[Stage3A] Enabled student gradient checkpointing on frozen base LLM", flush=True)
     if cfg.train.init_from:
         strict_load = not cfg.writer.stage3a_write_gate
         dcm.load_checkpoint(cfg.train.init_from, strict=strict_load)
@@ -1102,8 +1166,9 @@ def main() -> None:
     letter_ids = [tokenizer.encode(ch, add_special_tokens=False)[-1] for ch in LETTERS]
 
     # Step 0 baseline val
-    v0 = evaluate_val_strict_bf16(dcm, tokenizer, val_eps, device)
-    print(f"[Step    0] VAL: {json.dumps(v0)}", flush=True)
+    if not args.skip_step0_eval:
+        v0 = evaluate_val_strict_bf16(dcm, tokenizer, val_eps, device)
+        print(f"[Step    0] VAL: {json.dumps(v0)}", flush=True)
 
     metrics_path = out_dir / "metrics.jsonl"
     best_score = -1.0
@@ -1139,7 +1204,9 @@ def main() -> None:
         )
 
         # Batched Twin-Pair micro-batches inside every optimizer step:
-        # 1 batched pair N=8 (B=2) + 1 batched pair N=16 (B=2) + 1 batched replay N=4 (B=2) = 6 eps in 3 GPU passes (~3x faster!)
+        # When batch_size >= 2: [ea, eb] batched together (faster on 40-80GB GPUs).
+        # When batch_size == 1: [ea] and [eb] run sequentially with identical accumulated gradients (~5GB lower peak VRAM).
+        micro_bsz = max(1, int(cfg.train.batch_size))
         batch_jobs: list[tuple[str, list[Any], float]] = []
         n_replay = int(round(accum_steps * args.replay_ratio)) if replay_sampler is not None else 0
         n_ledger_pairs = max(1, (accum_steps - n_replay) // 2)
@@ -1147,7 +1214,11 @@ def main() -> None:
         for pi in range(n_ledger_pairs):
             h_tr = 8 if pi == 0 else 16
             ea, eb = ledger_gen.sample_twin_pair(horizon=h_tr)
-            batch_jobs.append(("ledger", [ea, eb], 2.0))
+            if micro_bsz >= 2:
+                batch_jobs.append(("ledger", [ea, eb], 2.0))
+            else:
+                batch_jobs.append(("ledger", [ea], 1.0))
+                batch_jobs.append(("ledger", [eb], 1.0))
             total_eps += 2
         rep_eps: list[Any] = []
         while total_eps + len(rep_eps) < accum_steps and replay_sampler is not None:
@@ -1158,7 +1229,11 @@ def main() -> None:
             )
             rep_eps.append(s2_ep)
         if rep_eps:
-            batch_jobs.append(("replay", rep_eps, float(len(rep_eps))))
+            if micro_bsz >= 2:
+                batch_jobs.append(("replay", rep_eps, float(len(rep_eps))))
+            else:
+                for re in rep_eps:
+                    batch_jobs.append(("replay", [re], 1.0))
             total_eps += len(rep_eps)
         total_eps = max(1, total_eps)
 
@@ -1191,6 +1266,7 @@ def main() -> None:
                     lambda_margin=cfg.train.lambda_stale_margin,
                 )
             (loss * (weight_eps / float(total_eps))).backward()
+            del loss
             for k, v in st.items():
                 step_stats.setdefault(k, []).append(v)
 

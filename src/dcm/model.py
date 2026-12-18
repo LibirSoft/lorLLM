@@ -59,16 +59,26 @@ def load_base_model_and_tokenizer(
         tokenizer.pad_token = tokenizer.eos_token
     tokenizer.padding_side = "right"
 
+    load_kwargs: dict[str, Any] = {"dtype": torch_dtype}
     try:
         base_model = AutoModelForCausalLM.from_pretrained(
             model_cfg.model_name,
-            dtype=torch_dtype,
+            use_kernels=False,
+            **load_kwargs,
         )
     except TypeError:
-        base_model = AutoModelForCausalLM.from_pretrained(
-            model_cfg.model_name,
-            torch_dtype=torch_dtype,
-        )
+        try:
+            base_model = AutoModelForCausalLM.from_pretrained(
+                model_cfg.model_name,
+                dtype=torch_dtype,
+            )
+        except TypeError:
+            base_model = AutoModelForCausalLM.from_pretrained(
+                model_cfg.model_name,
+                torch_dtype=torch_dtype,
+            )
+    if getattr(base_model, "use_kernels", False):
+        base_model.use_kernels = False
     base_model.to(device)
     base_model.eval()
     return base_model, tokenizer
@@ -369,18 +379,36 @@ class DCMModel(nn.Module):
         top_idx_list: list[torch.Tensor] = []
         targets_list: list[torch.Tensor] = []
         total_b = full_input_ids.shape[0]
+        # Avoid giant [B, L, vocab_size] allocations on large models (e.g. Qwen3-8B)
+        # by projecting lm_head ONLY on valid answer token hidden states.
+        backbone = getattr(self.base_model, "model", None)
+        lm_head = getattr(self.base_model, "lm_head", None)
+        use_masked_head = backbone is not None and lm_head is not None
+        hidden_size = int(getattr(self.base_model.config, "hidden_size", 0))
+        eff_bsz = min(max(1, chunk_batch_size), 2) if hidden_size >= 2048 else max(1, chunk_batch_size)
+
         with self.manager.base_only():
-            for start in range(0, total_b, max(1, chunk_batch_size)):
-                end = min(total_b, start + max(1, chunk_batch_size))
-                out = self.base_model(
-                    input_ids=full_input_ids[start:end],
-                    attention_mask=full_attention_mask[start:end],
-                    use_cache=False,
-                )
-                shift_logits = out.logits[:, :-1, :]
+            for start in range(0, total_b, eff_bsz):
+                end = min(total_b, start + eff_bsz)
                 shift_labels = full_labels[start:end, 1:]
                 mask = shift_labels != -100
-                valid_logits = shift_logits[mask].float()
+                if not bool(mask.any().item()):
+                    continue
+                if use_masked_head:
+                    body_out = backbone(
+                        input_ids=full_input_ids[start:end],
+                        attention_mask=full_attention_mask[start:end],
+                        use_cache=False,
+                    )
+                    valid_hidden = body_out.last_hidden_state[:, :-1, :][mask]
+                    valid_logits = lm_head(valid_hidden).float()
+                else:
+                    out = self.base_model(
+                        input_ids=full_input_ids[start:end],
+                        attention_mask=full_attention_mask[start:end],
+                        use_cache=False,
+                    )
+                    valid_logits = out.logits[:, :-1, :][mask].float()
                 valid_targets = shift_labels[mask]
                 if valid_logits.shape[0] == 0:
                     continue
@@ -439,6 +467,39 @@ class DCMModel(nn.Module):
                 use_cache=False,
             )
         return outputs.logits
+
+    def forward_student_masked(
+        self,
+        query_input_ids: torch.Tensor,
+        query_attention_mask: torch.Tensor,
+        query_labels: torch.Tensor,
+        memory: Optional[DynamicMemoryState],
+        enable_static: bool = True,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Compute Student logits ONLY at shifted valid label positions (saves full-seq lm_head VRAM)."""
+        shift_labels = query_labels[:, 1:]
+        mask = shift_labels != -100
+        if not bool(mask.any().item()):
+            raise ValueError("Student batch contains zero valid target tokens.")
+        backbone = getattr(self.base_model, "model", None)
+        lm_head = getattr(self.base_model, "lm_head", None)
+        with self.manager.with_memory(memory, enable_static=enable_static):
+            if backbone is not None and lm_head is not None:
+                body_out = backbone(
+                    input_ids=query_input_ids,
+                    attention_mask=query_attention_mask,
+                    use_cache=False,
+                )
+                valid_hidden = body_out.last_hidden_state[:, :-1, :][mask]
+                valid_logits = lm_head(valid_hidden).float()
+            else:
+                outputs = self.base_model(
+                    input_ids=query_input_ids,
+                    attention_mask=query_attention_mask,
+                    use_cache=False,
+                )
+                valid_logits = outputs.logits[:, :-1, :][mask].float()
+        return valid_logits, shift_labels[mask], mask
 
     @torch.no_grad()
     def generate_with_memory(

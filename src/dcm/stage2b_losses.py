@@ -67,16 +67,9 @@ def compute_weighted_qa_loss_s2b(
         t_ids, t_mask, t_labels, top_k=kd_top_k, chunk_batch_size=8
     )
     mem_qa = _select_mem_by_ep(mem, ep_indices, device)
-    s_logits = dcm.forward_student(s_ids, s_mask, mem_qa, enable_static=False)
-
-    s_shift = s_logits[:, :-1, :]
-    l_shift = s_labels[:, 1:]
-    vm = l_shift != -100
-    if not bool(vm.any().item()):
-        raise ValueError("QA block contains zero valid target tokens.")
-
-    s_valid = s_shift[vm].float()
-    targets = l_shift[vm]
+    s_valid, targets, vm = dcm.forward_student_masked(
+        s_ids, s_mask, s_labels, mem_qa, enable_static=False
+    )
     lm_per_tok = F.cross_entropy(s_valid, targets, reduction="none")
 
     has_kd = top_vals is not None and top_idx is not None and lambda_kd > 0.0
@@ -190,11 +183,10 @@ def compute_stale_margin_loss(
     def _per_row_nll(seqs: list[list[int]], lbls: list[list[int]]) -> torch.Tensor:
         ids, mask = _pad_seqs(seqs, pad_id)
         lab, _ = _pad_seqs(lbls, -100)
-        logits = dcm.forward_student(ids.to(device), mask.to(device), mem_sub, enable_static=False)
-        shift_l = logits[:, :-1, :].float()
-        shift_t = lab[:, 1:].to(device)
-        vm = shift_t != -100
-        per_tok = F.cross_entropy(shift_l[vm], shift_t[vm], reduction="none")
+        valid_l, valid_t, vm = dcm.forward_student_masked(
+            ids.to(device), mask.to(device), lab.to(device), mem_sub, enable_static=False
+        )
+        per_tok = F.cross_entropy(valid_l, valid_t, reduction="none")
         counts = vm.sum(dim=1).tolist()
         out = []
         off = 0

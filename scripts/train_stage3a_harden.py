@@ -58,14 +58,23 @@ def _extract_gate_inputs(
     full_ids = torch.cat([g_ids, c_ids], dim=1)
     full_mask = torch.cat([g_mask, c_mask], dim=1)
 
+    backbone = getattr(dcm.base_model, "model", None)
     with dcm.manager.base_only():
-        out = dcm.base_model(
-            input_ids=full_ids,
-            attention_mask=full_mask,
-            output_hidden_states=True,
-            use_cache=False,
-        )
-    last_hs = out.hidden_states[-1].float()
+        if backbone is not None:
+            out = backbone(
+                input_ids=full_ids,
+                attention_mask=full_mask,
+                use_cache=False,
+            )
+            last_hs = out.last_hidden_state.float()
+        else:
+            out = dcm.base_model(
+                input_ids=full_ids,
+                attention_mask=full_mask,
+                output_hidden_states=True,
+                use_cache=False,
+            )
+            last_hs = out.hidden_states[-1].float()
     g_hs = last_hs[:, :g_len, :]
     c_hs = last_hs[:, g_len:, :]
 
@@ -170,7 +179,7 @@ def main() -> None:
         assert max_diff < 1e-3, f"Gate input parity mismatch! max_diff={max_diff}"
 
     step_h_list, goal_h_list, lbl_list = [], [], []
-    bs_ext = 64
+    bs_ext = 8 if dcm.writer.hidden_size >= 2048 else 64
     for i in range(0, len(all_samples), bs_ext):
         chunk = all_samples[i : i + bs_ext]
         goals = [x[0] for x in chunk]
