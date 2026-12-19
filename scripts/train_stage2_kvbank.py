@@ -539,19 +539,28 @@ def _compute_neg_kl_loss(
     n_lbls, _ = _pad_sequences(lbls, -100, left_pad=False)
     n_ids_dev = n_ids.to(device)
     n_mask_dev = n_mask.to(device)
-    vm = n_lbls[:, 1:].to(device) != -100
+    n_lbls_dev = n_lbls.to(device)
+    vm = n_lbls_dev[:, 1:] != -100
     if not vm.any():
         return torch.zeros((), device=device, dtype=torch.float32)
 
     neg_mem = _select_memory_by_ep(mem, mem_idxs, device)
+    backbone = getattr(dcm.base_model, "model", None)
+    lm_head = getattr(dcm.base_model, "lm_head", None)
     with torch.no_grad(), dcm.manager.base_only():
-        b_logits = dcm.base_model(
-            input_ids=n_ids_dev, attention_mask=n_mask_dev, use_cache=False
-        ).logits
-    s_logits = dcm.forward_student(n_ids_dev, n_mask_dev, neg_mem, enable_static=False)
-
-    b_valid = b_logits[:, :-1, :][vm].float()
-    s_valid = s_logits[:, :-1, :][vm].float()
+        if backbone is not None and lm_head is not None:
+            b_hid = backbone(
+                input_ids=n_ids_dev, attention_mask=n_mask_dev, use_cache=False
+            ).last_hidden_state[:, :-1, :][vm]
+            b_valid = lm_head(b_hid).float()
+        else:
+            b_logits = dcm.base_model(
+                input_ids=n_ids_dev, attention_mask=n_mask_dev, use_cache=False
+            ).logits
+            b_valid = b_logits[:, :-1, :][vm].float()
+    s_valid, _, _ = dcm.forward_student_masked(
+        n_ids_dev, n_mask_dev, n_lbls_dev, neg_mem, enable_static=False
+    )
     if full_vocab:
         return F.kl_div(
             F.log_softmax(s_valid, dim=-1),
@@ -683,7 +692,7 @@ def _eval_qas_batch(
                 "task_type": qa.task_type,
             }
 
-    eff_bsz = min(eval_batch_size, 4) if dcm.writer.hidden_size >= 2048 else eval_batch_size
+    eff_bsz = min(eval_batch_size, 8) if dcm.writer.hidden_size >= 2048 else eval_batch_size
     for start in range(0, len(null_items), eff_bsz):
         _run_chunk(null_items[start : start + eff_bsz], None)
 
@@ -1025,6 +1034,9 @@ def main() -> None:
     torch.manual_seed(cfg.train.seed)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(cfg.train.seed)
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
+        torch.set_float32_matmul_precision("high")
 
     out_dir = Path(cfg.train.output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)

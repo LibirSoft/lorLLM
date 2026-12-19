@@ -385,7 +385,7 @@ class DCMModel(nn.Module):
         lm_head = getattr(self.base_model, "lm_head", None)
         use_masked_head = backbone is not None and lm_head is not None
         hidden_size = int(getattr(self.base_model.config, "hidden_size", 0))
-        eff_bsz = min(max(1, chunk_batch_size), 2) if hidden_size >= 2048 else max(1, chunk_batch_size)
+        eff_bsz = min(max(1, chunk_batch_size), 4) if hidden_size >= 2048 else max(1, chunk_batch_size)
 
         with self.manager.base_only():
             for start in range(0, total_b, eff_bsz):

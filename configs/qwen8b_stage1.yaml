@@ -90,8 +90,8 @@ train:
   init_from: null
   student_grad_checkpointing: true
   stage2b_mode: true
-  batch_size: 1
-  grad_accum_steps: 6
+  batch_size: 2
+  grad_accum_steps: 3
   # Cold-start: all writer modules train from scratch at matched LR
   lr: 0.00015
   lr_pretrained_writer: 0.00015
@@ -101,9 +101,9 @@ train:
   freeze_pretrained_steps: 0
   weight_decay: 0.01
   warmup_steps: 80
-  max_steps: 900
-  eval_every: 150
-  log_every: 25
+  max_steps: 800
+  eval_every: 200
+  log_every: 10
   grad_clip: 1.0
   lambda_kd: 1.0
   lambda_lm: 1.0
@@ -125,7 +125,7 @@ train:
   lambda_thin: 0.20
   calibrate_ema_chunks: 128
   strict_bf16_eval: true
-  bf16_roundtrip_train_after_step: 600
+  bf16_roundtrip_train_after_step: 550
   kd_temperature: 1.0
   kd_top_k: 64
   max_new_tokens: 24
