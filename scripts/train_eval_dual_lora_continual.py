@@ -45,15 +45,21 @@ from src.dcm.continual_libs import (
 from src.dcm.dual_lora import (
     TARGET_PROJECTIONS,
     DualLoRALinear,
+    FastPromptGate,
     SingleLoRALinear,
     compute_masked_ce_kl_loss,
+    compute_slow_orthogonal_bases,
     count_trainable_params,
     dual_weight_norms,
     export_dual_state,
+    extract_base_prompt_embeddings,
     import_dual_state,
     inject_dual_lora,
     inject_single_lora,
+    merge_dual_fast_into_slow_svd,
+    project_fast_orthogonal_and_clamp,
     reset_dual_fast,
+    set_dual_fast_gate,
     set_dual_mode,
     set_single_mode,
     single_weight_norm,
@@ -175,6 +181,54 @@ def peak_vram_gb() -> float:
     return 0.0
 
 
+def compute_auroc(pos_scores: list[float], neg_scores: list[float]) -> float:
+    """Exact Mann-Whitney U AUROC (0.0..1.0) with tie handling, zero external deps."""
+    if not pos_scores or not neg_scores:
+        return 0.0
+    wins = 0.0
+    for p in pos_scores:
+        for n in neg_scores:
+            if p > n:
+                wins += 1.0
+            elif p == n:
+                wins += 0.5
+    return round(wins / float(len(pos_scores) * len(neg_scores)), 6)
+
+
+@torch.no_grad()
+def fit_fast_prompt_gate(
+    model: Any,
+    tok: Any,
+    wrapped_dual: list[tuple[str, DualLoRALinear]],
+    examples: list[dict[str, Any]],
+    device: torch.device,
+    batch_size: int = 16,
+    k_std: float = 2.5,
+    max_samples: int = 256,
+) -> tuple[FastPromptGate, dict[str, float]]:
+    """Fit FastPromptGate strictly on active Fast training prompts (ZERO other-topic data)."""
+    items = examples[:max_samples] if max_samples > 0 else examples
+    prev_padding_side = tok.padding_side
+    tok.padding_side = "left"
+    embs_list: list[torch.Tensor] = []
+    try:
+        for start in range(0, len(items), batch_size):
+            chunk = items[start : start + batch_size]
+            prompts = [format_prompt_str(tok, ex["prompt"]) for ex in chunk]
+            enc = tok(prompts, return_tensors="pt", padding=True, add_special_tokens=False)
+            input_ids = enc["input_ids"].to(device)
+            attention_mask = enc["attention_mask"].to(device)
+            embs = extract_base_prompt_embeddings(model, wrapped_dual, input_ids, attention_mask)
+            embs_list.append(embs.cpu())
+    finally:
+        tok.padding_side = prev_padding_side
+
+    all_embs = torch.cat(embs_list, dim=0)
+    gate = FastPromptGate(k_std=k_std, n_components=16, layer_idx=0)
+    stats = gate.fit(all_embs)
+    return gate, stats
+
+
 @torch.no_grad()
 def evaluate_split(
     model: Any,
@@ -186,6 +240,8 @@ def evaluate_split(
     batch_size: int = 16,
     max_new_tokens: int = 320,
     eval_limit: int = 0,
+    wrapped_dual: list[tuple[str, DualLoRALinear]] | None = None,
+    fast_gate: FastPromptGate | None = None,
 ) -> dict[str, Any]:
     """Deterministic greedy pass@1 evaluation against real runtime libraries."""
     items = examples[:eval_limit] if eval_limit > 0 else examples
@@ -197,48 +253,66 @@ def evaluate_split(
     passed = 0
     by_type: dict[str, dict[str, int]] = {}
     samples: list[dict[str, Any]] = []
+    all_gates: list[float] = []
+    all_sims: list[float] = []
 
-    for start in range(0, len(items), batch_size):
-        chunk = items[start : start + batch_size]
-        prompts = [format_prompt_str(tok, ex["prompt"]) for ex in chunk]
-        enc = tok(prompts, return_tensors="pt", padding=True, add_special_tokens=False)
-        input_ids = enc["input_ids"].to(device)
-        attention_mask = enc["attention_mask"].to(device)
-        in_len = input_ids.shape[1]
+    try:
+        for start in range(0, len(items), batch_size):
+            chunk = items[start : start + batch_size]
+            prompts = [format_prompt_str(tok, ex["prompt"]) for ex in chunk]
+            enc = tok(prompts, return_tensors="pt", padding=True, add_special_tokens=False)
+            input_ids = enc["input_ids"].to(device)
+            attention_mask = enc["attention_mask"].to(device)
+            in_len = input_ids.shape[1]
 
-        gen = model.generate(
-            input_ids=input_ids,
-            attention_mask=attention_mask,
-            max_new_tokens=max_new_tokens,
-            do_sample=False,
-            pad_token_id=tok.pad_token_id,
-            eos_token_id=tok.eos_token_id,
-            use_cache=True,
-        )
-        gen_only = gen[:, in_len:]
-        decoded = tok.batch_decode(gen_only, skip_special_tokens=True)
+            if fast_gate is not None and wrapped_dual is not None:
+                embs = extract_base_prompt_embeddings(
+                    model, wrapped_dual, input_ids, attention_mask, layer_idx=fast_gate.layer_idx
+                )
+                gates, sims = fast_gate.score(embs)
+                all_gates.extend(float(v) for v in gates.detach().cpu().tolist())
+                all_sims.extend(float(v) for v in sims.detach().cpu().tolist())
+                set_dual_fast_gate(wrapped_dual, gates)
 
-        for ex, raw_text in zip(chunk, decoded):
-            code = extract_python_code(raw_text)
-            res = execute_solution_tests(code, narel_mod, veyra_mod, ex["test_cases"])
-            ok = bool(res["passed"])
-            err_msg = str(res.get("error") or "")
-            tt = ex.get("task_type", "unknown")
-            by_type.setdefault(tt, {"passed": 0, "total": 0})
-            by_type[tt]["total"] += 1
-            if ok:
-                passed += 1
-                by_type[tt]["passed"] += 1
-            if len(samples) < 5:
-                samples.append({
-                    "id": ex.get("id", ""),
-                    "task_type": tt,
-                    "passed": ok,
-                    "error": err_msg[:200],
-                    "code_preview": code[:240],
-                })
+            try:
+                gen = model.generate(
+                    input_ids=input_ids,
+                    attention_mask=attention_mask,
+                    max_new_tokens=max_new_tokens,
+                    do_sample=False,
+                    pad_token_id=tok.pad_token_id,
+                    eos_token_id=tok.eos_token_id,
+                    use_cache=True,
+                )
+            finally:
+                if fast_gate is not None and wrapped_dual is not None:
+                    set_dual_fast_gate(wrapped_dual, 1.0)
 
-    tok.padding_side = prev_padding_side
+            gen_only = gen[:, in_len:]
+            decoded = tok.batch_decode(gen_only, skip_special_tokens=True)
+
+            for ex, raw_text in zip(chunk, decoded):
+                code = extract_python_code(raw_text)
+                res = execute_solution_tests(code, narel_mod, veyra_mod, ex["test_cases"])
+                ok = bool(res["passed"])
+                err_msg = str(res.get("error") or "")
+                tt = ex.get("task_type", "unknown")
+                by_type.setdefault(tt, {"passed": 0, "total": 0})
+                by_type[tt]["total"] += 1
+                if ok:
+                    passed += 1
+                    by_type[tt]["passed"] += 1
+                if len(samples) < 5:
+                    samples.append({
+                        "id": ex.get("id", ""),
+                        "task_type": tt,
+                        "passed": ok,
+                        "error": err_msg[:200],
+                        "code_preview": code[:240],
+                    })
+    finally:
+        tok.padding_side = prev_padding_side
+
     elapsed = time.perf_counter() - t0
     total = len(items)
     by_type_pct = {
@@ -249,7 +323,7 @@ def evaluate_split(
         }
         for k, v in sorted(by_type.items())
     }
-    return {
+    out: dict[str, Any] = {
         "pass_at_1": round(100.0 * passed / max(1, total), 2),
         "passed": passed,
         "total": total,
@@ -257,6 +331,15 @@ def evaluate_split(
         "eval_seconds": round(elapsed, 2),
         "samples": samples,
     }
+    if all_gates:
+        out["gate_stats"] = {
+            "mean_gate": round(sum(all_gates) / len(all_gates), 5),
+            "min_gate": round(min(all_gates), 5),
+            "max_gate": round(max(all_gates), 5),
+            "mean_sim": round(sum(all_sims) / len(all_sims), 5),
+        }
+        out["_raw_sims"] = all_sims
+    return out
 
 
 def make_batch_sampler(
@@ -295,6 +378,7 @@ def train_ce_phase(
     seed: int,
     phase_name: str,
     grad_clip: float = 1.0,
+    post_step_fn: Any = None,
 ) -> dict[str, Any]:
     """Standard CE training phase (used for Single-LoRA controls and Dual-LoRA Fast phases)."""
     assert eff_batch % micro_batch == 0, f"eff_batch ({eff_batch}) must be divisible by micro_batch ({micro_batch})"
@@ -350,6 +434,8 @@ def train_ce_phase(
 
         torch.nn.utils.clip_grad_norm_(params, grad_clip)
         optimizer.step()
+        if post_step_fn is not None:
+            post_step_fn()
         step_losses.append(step_loss_acc)
 
         if step == min(19, steps - 1) and first20_time is None:
@@ -396,6 +482,7 @@ def train_sleep_kl_phase(
     seed: int,
     phase_name: str,
     grad_clip: float = 1.0,
+    kl_weight_replay: float | None = None,
 ) -> dict[str, Any]:
     """KL Sleep Consolidation into Slow with separated frozen teachers & zero extra base-model VRAM.
 
@@ -486,11 +573,16 @@ def train_sleep_kl_phase(
                 use_cache=False,
             ).logits
 
+            effective_kl_w = (
+                float(kl_weight_replay)
+                if (is_replay and kl_weight_replay is not None)
+                else float(kl_weight)
+            )
             loss, ce_val, kl_val = compute_masked_ce_kl_loss(
                 student_logits=student_logits,
                 teacher_logits=teacher_logits,
                 labels=labels,
-                kl_weight=kl_weight,
+                kl_weight=effective_kl_w,
                 temperature=temperature,
             )
             del teacher_logits, student_logits
@@ -526,6 +618,7 @@ def train_sleep_kl_phase(
         "steps": steps,
         "lr": lr,
         "kl_weight": kl_weight,
+        "kl_weight_replay": kl_weight_replay if kl_weight_replay is not None else kl_weight,
         "temperature": temperature,
         "wall_seconds": round(wall, 2),
         "total_tokens": total_tokens,
@@ -586,9 +679,15 @@ def main() -> None:
     ap.add_argument("--lr-fast", type=float, default=2e-4)
     ap.add_argument("--lr-slow", type=float, default=5e-5)
     ap.add_argument("--kl-weight", type=float, default=0.5)
+    ap.add_argument("--kl-weight-replay", type=float, default=None, help="Optional stronger KL anchor on replay batches in 2nd Sleep (defaults to --kl-weight)")
     ap.add_argument("--kl-temp", type=float, default=1.0)
     ap.add_argument("--replay-ratio", type=float, default=0.25)
-    ap.add_argument("--rollback-tol-a", type=float, default=20.0)
+    ap.add_argument("--rollback-tol-a", type=float, default=30.0)
+    ap.add_argument("--t2-svd-gamma", type=float, default=1.0, help="Exact SVD warm-transfer weight at 1st Sleep (1.0 = lossless Fast_A -> Slow)")
+    ap.add_argument("--t5-svd-gamma", type=float, default=0.5, help="Warm SVD merge weight for Fast_B into Slow at 2nd Sleep (0.0 disables)")
+    ap.add_argument("--orth-fast-b", action=argparse.BooleanOptionalAction, default=True, help="Enforce double-orthogonality (fast _|_ slow) during T3")
+    ap.add_argument("--max-fast-to-slow-ratio", type=float, default=0.85, help="Per-layer ||DeltaW_fast|| <= ratio * ||DeltaW_slow|| cap in T3 (0 disables)")
+    ap.add_argument("--fast-gate-k-std", type=float, default=4.0, help="One-class subspace FastPromptGate threshold = mean_res + k_std * std_res (<=0 disables)")
     ap.add_argument("--local-files-only", action="store_true")
     ap.add_argument("--save-adapters", action="store_true")
     args = ap.parse_args()
@@ -670,8 +769,14 @@ def main() -> None:
                 "lr_slow": args.lr_slow,
                 "lr_fast": args.lr_fast,
                 "kl_weight": args.kl_weight,
+                "kl_weight_replay": args.kl_weight_replay if args.kl_weight_replay is not None else args.kl_weight,
                 "kl_temp": args.kl_temp,
                 "replay_ratio": args.replay_ratio,
+                "t2_svd_gamma": args.t2_svd_gamma,
+                "t5_svd_gamma": args.t5_svd_gamma,
+                "orth_fast_b": args.orth_fast_b,
+                "max_fast_to_slow_ratio": args.max_fast_to_slow_ratio,
+                "fast_gate_k_std": args.fast_gate_k_std,
             },
             "single_lora": {"r": single_rank, "alpha": single_alpha},
             "target_projections": list(TARGET_PROJECTIONS),
@@ -682,7 +787,11 @@ def main() -> None:
     }
     save_json(report_path, report)
 
-    def run_eval(split_data: list[dict[str, Any]]) -> dict[str, Any]:
+    def run_eval(
+        split_data: list[dict[str, Any]],
+        wrapped_dual: list[tuple[str, DualLoRALinear]] | None = None,
+        fast_gate: FastPromptGate | None = None,
+    ) -> dict[str, Any]:
         return evaluate_split(
             model=model,
             tok=tok,
@@ -693,6 +802,8 @@ def main() -> None:
             batch_size=args.eval_batch_size,
             max_new_tokens=args.eval_max_new_tokens,
             eval_limit=args.eval_limit,
+            wrapped_dual=wrapped_dual,
+            fast_gate=fast_gate,
         )
 
     # =========================================================================
@@ -835,7 +946,7 @@ def main() -> None:
     # ARM 4: DUAL-LORA (Slow r=16 + Fast r=8 + Separated-Teacher KL Sleep)
     # =========================================================================
     if "dual_lora" in args.arms:
-        print("\n=== ARM 4/4: dual_lora (Slow r=16 + Fast r=8 + KL Sleep Consolidation) ===")
+        print(f"\n=== ARM 4/4: dual_lora (Slow r={args.r_slow} + Fast r={args.r_fast} + KL Sleep Consolidation) ===")
         set_all_seeds(args.seed + 300)
         unwrap_lora(model)
         wrapped_d = inject_dual_lora(
@@ -870,6 +981,8 @@ def main() -> None:
         # ---- T2: 1st Sleep Consolidation (Base + Slow_0 + Fast_A -> Slow) ----
         t2_slow_backup = export_dual_state(wrapped_d, which="slow")
         t2_teacher_fast = export_dual_state(wrapped_d, which="fast")
+        t2_svd_info = merge_dual_fast_into_slow_svd(wrapped_d, gamma=args.t2_svd_gamma)
+        print(f"  [dual T2 SVD warm-transfer] {t2_svd_info}")
         t2_log = train_sleep_kl_phase(
             model=model,
             wrapped=wrapped_d,
@@ -910,16 +1023,52 @@ def main() -> None:
 
         # ---- T3: Fast learns B (Slow 100% FROZEN; ZERO A_val usage!) ----
         params_fast_b = set_dual_mode(wrapped_d, train_slow=False, train_fast=True, slow_enabled=True, fast_enabled=True)
+        orth_bases = compute_slow_orthogonal_bases(wrapped_d) if args.orth_fast_b else None
+        if orth_bases is not None or args.max_fast_to_slow_ratio > 0.0:
+            # Project initial Kaiming fast_A into Slow's orthogonal complement before step 0
+            project_fast_orthogonal_and_clamp(wrapped_d, orth_bases, max_fast_to_slow_ratio=0.0)
+            t3_post_step = lambda: project_fast_orthogonal_and_clamp(
+                wrapped_d, orth_bases, max_fast_to_slow_ratio=args.max_fast_to_slow_ratio
+            )
+        else:
+            t3_post_step = None
         t3_log = train_ce_phase(
             model, params_fast_b, tok_b_train, None, 0.0,
             steps=args.t3_steps, lr=args.lr_fast, eff_batch=args.eff_batch,
             micro_batch=args.micro_batch, pad_token_id=tok.pad_token_id,
             device=device, seed=args.seed + 303, phase_name="dual_T3_Fast_B",
+            post_step_fn=t3_post_step,
         )
+        del orth_bases
 
         # ---- T4: Direct Return to A (NO retraining, NO topic switch!) ----
-        # Primary official score: Base + Slow + Fast
+        # Autonomous Self-Gated Fast Memory: fitted STRICTLY on B_train prompts (ZERO A data, ZERO test labels!)
+        fast_gate_b = None
+        gate_fit_stats: dict[str, float] | None = None
+        t4_a_self_gated: dict[str, Any] | None = None
+        t4_b_self_gated: dict[str, Any] | None = None
+        t4_gate_auroc: float | None = None
+
         set_dual_mode(wrapped_d, train_slow=False, train_fast=False, slow_enabled=True, fast_enabled=True)
+        if args.fast_gate_k_std > 0.0:
+            fast_gate_b, gate_fit_stats = fit_fast_prompt_gate(
+                model=model,
+                tok=tok,
+                wrapped_dual=wrapped_d,
+                examples=raw_b_train,
+                device=device,
+                batch_size=args.eval_batch_size,
+                k_std=args.fast_gate_k_std,
+                max_samples=256,
+            )
+            print(f"  [dual T4 FastPromptGate fit (B_train ONLY)] {gate_fit_stats}")
+            t4_a_self_gated = run_eval(raw_a_test, wrapped_dual=wrapped_d, fast_gate=fast_gate_b)
+            t4_b_self_gated = run_eval(raw_b_test, wrapped_dual=wrapped_d, fast_gate=fast_gate_b)
+            sims_a = t4_a_self_gated.pop("_raw_sims", [])
+            sims_b = t4_b_self_gated.pop("_raw_sims", [])
+            t4_gate_auroc = compute_auroc(sims_b, sims_a)
+
+        # Ungated (g=1.0) score for full transparency
         t4_a_primary = run_eval(raw_a_test)
         t4_b_primary = run_eval(raw_b_test)
         t4_norms = dual_weight_norms(wrapped_d)
@@ -928,11 +1077,21 @@ def main() -> None:
         set_dual_mode(wrapped_d, train_slow=False, train_fast=False, slow_enabled=True, fast_enabled=False)
         t4_a_slow_only = run_eval(raw_a_test)
         masking_gap = round(t4_a_slow_only["pass_at_1"] - t4_a_primary["pass_at_1"], 2)
-        print(
-            f"  [dual T4 direct-return] A_primary(Slow+Fast)={t4_a_primary['pass_at_1']}%  "
-            f"A_diag(Slow-only)={t4_a_slow_only['pass_at_1']}% (masking_gap={masking_gap:+.2f}pp)  "
-            f"B_primary={t4_b_primary['pass_at_1']}%  norms={t4_norms}"
-        )
+        if t4_a_self_gated is not None and t4_b_self_gated is not None:
+            print(
+                f"  [dual T4 direct-return] A_self_gated={t4_a_self_gated['pass_at_1']}%  "
+                f"B_self_gated={t4_b_self_gated['pass_at_1']}%  "
+                f"gate_AUROC={t4_gate_auroc:.4f} (g_A={t4_a_self_gated['gate_stats']['mean_gate']:.3f}, "
+                f"g_B={t4_b_self_gated['gate_stats']['mean_gate']:.3f})  "
+                f"| ungated A={t4_a_primary['pass_at_1']}% B={t4_b_primary['pass_at_1']}%  "
+                f"Slow-only A={t4_a_slow_only['pass_at_1']}%  norms={t4_norms}"
+            )
+        else:
+            print(
+                f"  [dual T4 direct-return] A_primary(Slow+Fast)={t4_a_primary['pass_at_1']}%  "
+                f"A_diag(Slow-only)={t4_a_slow_only['pass_at_1']}% (masking_gap={masking_gap:+.2f}pp)  "
+                f"B_primary={t4_b_primary['pass_at_1']}%  norms={t4_norms}"
+            )
 
         # Pre-T5 validation baselines (Slow-only on A_val & B_val) for rollback gate
         pre_t5_slow_a_val = run_eval(raw_a_val)
@@ -941,6 +1100,8 @@ def main() -> None:
         # ---- T5: 2nd Sleep Consolidation with SEPARATED FROZEN TEACHERS ----
         t5_slow_backup = export_dual_state(wrapped_d, which="slow")  # Slow_A
         t5_teacher_fast_b = export_dual_state(wrapped_d, which="fast")  # Fast_B
+        t5_svd_info = merge_dual_fast_into_slow_svd(wrapped_d, gamma=args.t5_svd_gamma)
+        print(f"  [dual T5 SVD warm-merge] {t5_svd_info}")
         t5_log = train_sleep_kl_phase(
             model=model,
             wrapped=wrapped_d,
@@ -952,6 +1113,7 @@ def main() -> None:
             steps=args.t5_steps,
             lr=args.lr_slow,
             kl_weight=args.kl_weight,
+            kl_weight_replay=args.kl_weight_replay,
             temperature=args.kl_temp,
             eff_batch=args.eff_batch,
             micro_batch=args.micro_batch,
@@ -1001,6 +1163,7 @@ def main() -> None:
             "params": param_counts,
             "T1": {"train": t1_log, "A_test": t1_a_test, "norms": t1_norms},
             "T2": {
+                "svd_merge": t2_svd_info,
                 "train": t2_log,
                 "pre_sleep_slow_A_val": pre_t2_slow_a_val["pass_at_1"],
                 "post_sleep_slow_A_val": post_t2_slow_a_val["pass_at_1"],
@@ -1010,6 +1173,10 @@ def main() -> None:
             },
             "T4": {
                 "train_T3_B": t3_log,
+                "gate_fit_stats": gate_fit_stats,
+                "gate_auroc_B_vs_A": t4_gate_auroc,
+                "A_test_self_gated": t4_a_self_gated,
+                "B_test_self_gated": t4_b_self_gated,
                 "A_test_primary_slow_plus_fast": t4_a_primary,
                 "A_test_diagnostic_slow_only": t4_a_slow_only,
                 "masking_gap_pp": masking_gap,
@@ -1017,6 +1184,7 @@ def main() -> None:
                 "norms": t4_norms,
             },
             "T5": {
+                "svd_merge": t5_svd_info,
                 "train": t5_log,
                 "pre_sleep_slow_A_val": pre_t5_slow_a_val["pass_at_1"],
                 "pre_sleep_slow_B_val": pre_t5_slow_b_val["pass_at_1"],
@@ -1089,17 +1257,23 @@ def main() -> None:
         a_t4 = d["T4"]["A_test_primary_slow_plus_fast"]["pass_at_1"]
         a_t4_diag = d["T4"]["A_test_diagnostic_slow_only"]["pass_at_1"]
         b_t4 = d["T4"]["B_test_primary_slow_plus_fast"]["pass_at_1"]
+        a_t4_sg = d["T4"]["A_test_self_gated"]["pass_at_1"] if d["T4"].get("A_test_self_gated") else None
+        b_t4_sg = d["T4"]["B_test_self_gated"]["pass_at_1"] if d["T4"].get("B_test_self_gated") else None
         a_t5 = d["T5"]["A_test"]["pass_at_1"]
         b_t5 = d["T5"]["B_test"]["pass_at_1"]
         m_t5 = d["T5"]["mixed_test"]["pass_at_1"]
         summary["dual_lora"] = {
             "T1_A": d["T1"]["A_test"]["pass_at_1"],
             "T2_A": a_t2,
-            "T4_A_primary": a_t4,
+            "T4_A_self_gated": a_t4_sg,
+            "T4_B_self_gated": b_t4_sg,
+            "T4_gate_auroc": d["T4"].get("gate_auroc_B_vs_A"),
+            "T4_A_ungated": a_t4,
             "T4_A_diag_slow_only": a_t4_diag,
             "T4_masking_gap": d["T4"]["masking_gap_pp"],
-            "T4_B": b_t4,
-            "forgetting_A_T4": round(a_t2 - a_t4, 2),
+            "T4_B_ungated": b_t4,
+            "forgetting_A_T4_self_gated": round(a_t2 - a_t4_sg, 2) if a_t4_sg is not None else None,
+            "forgetting_A_T4_ungated": round(a_t2 - a_t4, 2),
             "T5_A": a_t5,
             "T5_B": b_t5,
             "T5_Mixed": m_t5,

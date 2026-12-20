@@ -1,22 +1,57 @@
-# Dynamic Context Matrix (DCM)
+# lorLLM — Dynamic Context Matrix (DCM) & Continuous Parametric Memory
 
-Research implementation for giving LLM agents a **fixed-size parametric working memory (`kv_bank` Dynamic LoRA)** instead of an unbounded KV cache or lossy `/compact` summaries.
+Research implementation for giving LLM agents **24/7 zero-downtime parametric memory** — unifying **instant zero-backprop hypernetwork writes (`FastWriter4B`)**, **online shadow consolidation (`ShadowBridge`)**, and **Multi-Expert MoE-LoRA routing** — instead of unbounded KV caches, lossy `/compact` summaries, or heavy prompt-stuffing RAG.
 
-See [dynamic-context-matrix.md](dynamic-context-matrix.md) for the original architectural proposal and [docs/lor_hikaye.html](docs/lor_hikaye.html) for the visual project narrative.
+See [dynamic-context-matrix.md](dynamic-context-matrix.md) for the original architectural proposal, [RESULTS_REPORT.md](RESULTS_REPORT.md) for the Phase 1 closure report, and [docs/lor_hikaye.html](docs/lor_hikaye.html) for the visual project narrative.
 
 ---
 
 ## Current Status & Active Roadmap (Where We Are Now)
 
-* **Completed & Closed — `Qwen/Qwen3-0.6B` Mechanism Proof (Stages 2B → 3A → 3A.1 → 3B v3.1):**
+### Latest Milestone: 24/7 Continuous Memory & Equal-Budget MoE-LoRA (`Qwen/Qwen3-4B`, v6 → v7.1 → v8)
+
+* **Completed — Dual-LoRA v6 (`Qwen/Qwen3-4B`, Continual `Narel → Veyra` Learning):**
+  * Direct return to Topic A *before* 2nd consolidation: **`92.0%`** (`0.00 pp` forgetting, Layer-0 split-calibrated one-class PCA `FastPromptGate` **`AUROC = 1.0000`**) vs LR-matched `Single-LoRA + Replay` **`0.0%`** (`+92.0 pp`).
+  * Unseen compositional `Mixed A+B`: **`62.0%`** vs LR-matched `Single-LoRA + Replay` **`0.0%`** (`+62.0 pp`), with zero RAG and zero test-time topic labels.
+* **Completed — Continuous v7.1 (`FastWriter4B` + Zero-Downtime `ShadowBridge`, 100% Unseen Worlds `locked_12..15`):**
+  * **Zero-Backprop Fast Writer (`FastWriter4B`, 5.5M params, last 8 layers `v_proj+up_proj`, `r=6`):** Trained strictly on 12 disjoint worlds (`locked_00..11`), dropping unseen meta-val cross-entropy **`1.7969 → 0.0612`** (`−1.7357`). At inference (**0 backprop, 0 extra prompt tokens, ~100–118 ms/event**), lifts unseen-world working code from **`0.0% → 87.5%`** and 16-rule AST compliance **`32.4% → 50.8%`** (`Exp A`).
+  * **Zero-Downtime Streaming & Trust Quarantine:** `StratifiedEpisodicBuffer` blocked **`8/8` (`100%`)** poisoned logs; `ShadowBridge` completed **`12/12`** atomic online commits across 4 unseen worlds (`53.3%` rule, `84.4%` working code, `−12.24 pp` forgetting = positive backward transfer) while revealing that summing `Slow + Fast` naively on the same prompt collapses decoding (`0.0%`).
+* **Completed — MoE-LoRA v8 (Equal-Budget `8.13M` Params, 8-Arm Fair Matrix, Natural & Blind Modes):**
+  * Evaluated on 4 unseen executable repo worlds (`locked_12..15`, 96 streaming events, 64 held-out tasks, exact `8.13M`-parameter parity across the last 16 layers, strictly disjoint validation set, and **fair unified 4-world shared-history BM25 RAG** with no `world_id` pre-filtering):
+
+  | Method (`Qwen3-4B`, 4 Unseen Worlds, 64 Tasks) | Natural Rule / Func | Blind Rule / Func | Blind Non-Colliding (46/64) | Avg Prompt Tokens |
+  | :--- | :---: | :---: | :---: | :---: |
+  | `1. Base` (0 memory) | 32.8% / 0.0% | 33.7% / 0.0% | 31.8% / 0.0% | 209–216 |
+  | `2. Shared BM25 RAG` (top-2 PRs, unified 4-world pool) | **57.9%** / 79.7% | **53.2%** / 76.6% | 52.2% / 76.1% | **841–844 (4.0×)** |
+  | `3. Fast-Only` (`FastWriter4B`, 0 backprop, ~100 ms/event) | 43.9% / 65.6% | 42.3% / 57.8% | 40.5% / 60.9% | **209–216** |
+  | `4. Online Single-LoRA` (`r=32`, 8.13M params) | 49.9% / **100.0%** | 51.1% / **100.0%** | 52.7% / **100.0%** | **209–216** |
+  | **`5. ShadowBridge K=1`** (`r=32`, 8.13M params) | **51.6%** / **100.0%** | **52.2%** / **100.0%** | **53.1%** / **100.0%** | **209–216** |
+  | `6–7. MoE K=4 (r=8 each) + Fast Top-1` (Prototype Router) | 41.1% / 53.1% | 40.0% / 56.3% | 38.6% / 54.4% | **209–216** |
+  | `8. Path-Dict MoE` (`K=4 × r=8`, Natural shortcut control) | 44.1% / 64.1% (`0.00pp` forget) | — | — | 216 |
+
+  * **Key Verified Wins:**
+    * **Hard Top-1 Exclusive Routing (`Base | Fast | Slow_k`)** completely eliminated the v7.1 `Slow + Fast` collision (**`100.0%`** valid syntax across all MoE arms; adding Fast Top-1 improved both rule and functional scores).
+    * **In Blind Mode (non-colliding 46/64 queries), `ShadowBridge K=1` beat Shared BM25 RAG on BOTH rules (`53.1%` vs `52.2%`) and working code (`100.0%` vs `76.1%`, `+23.9 pp`) at `4.0×` fewer prompt tokens (`209` vs `841`)**, and beat parameter-matched `Online Single-LoRA` in both Natural (`+1.7 pp`) and Blind (`+1.1 pp`) modes.
+  * **Honest Open Limits (Diagnosed Directly from v8 Logs):**
+    * Monolithic `K=1` hits a **`~51–52%` rule ceiling** (`0.0%` exact 16/16 joint pass) because conflicting repo-specific rules collide inside one shared matrix even while shared Python syntax reaches `100.0%` working code.
+    * Isolated cold-start `MoE K=4` achieved **`0.00 pp` forgetting** but trailed `K=1` due to three concrete, fixable causes: (1) per-expert validation buffers swallowed each expert's entire first 8-event chunk (`33%` data loss, `8/12` commits), (2) cold-start isolation lost cross-repo positive transfer (`func: 64.1%` vs `100.0%`), and (3) flat 120-token mean-pool routing drowned out subtle repo cues (`47–56%` pilot accuracy).
+
+* **Active Next Frontier — v9 (`Fast-Learner 2048 Experts + Smart Router`):**
+  1. **Shared Backbone + Fast-Learner Residual Experts ("2048 Compression"):** Fix the per-expert val-buffer bug, keep a **Shared Backbone** so every specialist inherits `100%` working Python structure instead of starting cold, and train the hypernetwork writer on **variable-length streams (`1..24+` events)** so sparse early signals immediately populate capacity and compress into sharper, stable rules as more verified events arrive.
+  2. **Smart Router:** Replace flat prompt mean-pooling with a discriminative router that separates domain/convention cues cleanly without `world_id` shortcuts, targeting **`70%+` 16-rule compliance** past the monolithic `~52%` ceiling at `4×` lower token cost than RAG.
+
+---
+
+### Earlier Completed Phases (Phase 1 & 8B Explicit-Recall Closure)
+
+* **Closed — Phase 1: `Qwen/Qwen3-0.6B` DCM Mechanism Proof (Stages 2B → 3A → 3A.1 → 3B v3.1):**
   * Fixed **`5.250 MiB`** BF16 `kv_bank` (`V32 + Up8`, partitioned into protected `PIN` + working `FREE` slots) with a hardened 3-way write gate (`SKIP / FREE / PIN`).
-  * Causally verified **policy/state tracking** (`KV-Swap` across all 3 task families, `p < 10^-4`), **Parametric Feeling-of-Knowing** (`94.0–96.7%` AUROC with zero retrieval), and **hybrid RAM+Disk separation** (`KV-ON` for active policy decisions, `KV-OFF` + provenance lookup for verbatim literals).
-* **Completed — Untrained `Qwen/Qwen3-8B` Headroom Diagnostic:**
-  * Confirmed that on short `N=64` (~2.2K tok) synthetic traces, base `Qwen3-8B` already reaches `96.9%` with `full_raw_history`, while fixed low-budget (`~152 tok`) `oracle_gated_recency` RAG collapses to `59.4%` (`-37.5 pp` headroom).
-* **In Progress — Stage 4: True Long-Horizon (`5+ /compact` Cycles) + Colab A100 `Qwen3-8B` DCM:**
-  1. **5+ Compaction Long-Horizon Benchmark (`30K–60K+` tok):** Realistic multi-phase coding/ops agent sessions (diffs, test logs, rule updates, dead-end rejections, prompt-injection logs) forcing **at least 5–6 iterative `/compact` cycles**, directly comparing base `Qwen3-8B + Iterative /compact`, `/compact + RAG`, `Full History`, and **`Qwen3-8B + DCM`** (`10.125 MiB` fixed state, zero compaction).
-  2. **Colab A100 Native `Qwen/Qwen3-8B` DCM Training:** Frozen BF16 backbone (`15.26 GB` VRAM) + student gradient checkpointing, 18 stride-2 layers (`[1, 3, ..., 35]`), `v_proj r=32 (16 PIN + 16 FREE)` + `up_proj r=8 (4 PIN + 4 FREE)` = **`10.125 MiB` fixed `kv_bank`** (455× smaller than a 32K KV cache).
-* **Planned Next — `9B` Backbone Scaling:** After validating `Qwen3-8B` on the 5+ compaction benchmark, port and evaluate DCM on a **`9B`-class** backbone.
+  * Causally verified **policy/state steering** (`KV-Swap` across all 3 task families: `+18.8 pp`, `p < 10^-4`), **Parametric Feeling-of-Knowing** (`94.0–96.7%` AUROC with zero retrieval), and a clean **double dissociation** (`KV-ON` helps active policy decisions, `KV-OFF` preserves verbatim literal copying).
+* **Closed — Live OpenCode Write Gate A/B & 8B Explicit-Recall Go/No-Go Benchmarks (`2× NO-GO`):**
+  * **Live OpenCode Write Gate A/B:** Retired — mid-turn tool pruning fought `96.8%` prefix caching and caused `+2` re-fetch boomerang turns (`+27%` latency).
+  * **30-Session 33K-Token 5×-Compaction Coding Benchmark (`Qwen3-8B`):** Rolling `/compact` collapsed (`89.2% → 28.3%`), but zero-training chronological question-only BM25 hit **`96.7%`** (`+7.5 pp` over Full-Context, `p=0.022`, `9×` fewer tokens).
+  * **30-Session 33K-Token 5×-Compaction DeepSearch Benchmark (`Qwen3-8B`):** On strictly unanchored multi-evidence queries (`Jaccard 0.24–2.08%`), BM25 collapsed (`16.7%` Recall@6, `37.5%` Acc) and 33K Full-Context collapsed to **`52.5%`**, while `133 MB` CPU `bge-small-en-v1.5` + Auto JSON-Delta Ledger hit **`77.5%`** (`+25.0 pp` over Full-Context, `p=0.0000`, `8.5×` fewer tokens; `T1/T2/T4 = 93.3% / 90.0% / 86.7%`).
+  * **Conclusion:** Explicit chat-text recall is permanently closed for 8B DCM training—disk-backed semantic RAG + ledger already beats Full-Context with zero training, which drove our pivot into **non-promptable behavioral/repo-convention continual memory (v6 → v7 → v8 → v9)**.
 
 ---
 
@@ -86,6 +121,10 @@ lor/
 │   ├── phase4_s2b_b5_main.yaml             # Stage 2B (B5): EMA centering + atomic replace
 │   └── phase0..phase2_*.yaml               # Historical Phase 0-2 configs
 ├── src/dcm/
+│   ├── dual_lora.py                        # Dual-LoRA (Slow+Fast), KL sleep, Layer-0 FastPromptGate (v6)
+│   ├── continuous_v7.py                    # FastWriter4B (0-backprop), ShadowBridge, StratifiedEpisodicBuffer (v7)
+│   ├── moe_lora_v8.py                      # Multi-Expert MoELoRALinear, PrototypeMoERouter, Parity Handoff (v8)
+│   ├── v2_conventions.py                   # 16-rule AST convention checker & executable functional test harness
 │   ├── config.py                           # YAML <-> dataclass configuration
 │   ├── dynamic_lora.py                     # Dynamic LoRA layers & fixed-byte DynamicMemoryState
 │   ├── memory_writer.py                    # DirectKVMemoryWriter, PIN/FREE slots, 3-way write gate
@@ -98,6 +137,10 @@ lor/
 │       ├── synthetic.py                    # Single-chunk multi-QA generator
 │       └── multi_chunk.py                  # Multi-chunk episodic recall/update/multi-hop generator
 ├── scripts/
+│   ├── train_eval_dual_lora_continual.py   # Dual-LoRA v6 continual A->B->A + mixed compositional benchmark
+│   ├── train_eval_continuous_v7.py         # Continuous v7/v7.1 FastWriter4B + ShadowBridge Colab pipeline
+│   ├── train_eval_moe_lora_v8.py           # MoE-LoRA v8 8-arm Natural + Blind equal-budget evaluation
+│   ├── build_dcm_v2_2axis_worlds.py        # 22-world executable 2-axis repo-convention benchmark generator
 │   ├── train_stage3a.py                    # Stage 3A training (PIN/FREE + BPTT + BF16 roundtrip)
 │   ├── train_stage3a_harden.py             # Stage 3A.1 frozen-kv_bank OOD write-gate hardening
 │   ├── run_stage3b.py                      # Stage 3B v3 router, abstainer & KV-swap pipeline
@@ -107,6 +150,9 @@ lor/
 │   └── train_stage2_kvbank.py              # Stage 2B B5 kv_bank trainer
 ├── eval_manifests/                         # Locked val/test episode manifests
 └── tests/
+    ├── test_dual_lora_continual.py         # Dual-LoRA v6 + FastPromptGate CPU tests (10 tests)
+    ├── test_continuous_v7.py               # Continuous v7 FastWriter4B + ShadowBridge CPU tests (5 tests)
+    ├── test_moe_lora_v8.py                 # MoE-LoRA v8 Top-1 Router + Parity Handoff CPU tests (4 tests)
     ├── test_agent_ledger.py                # Agent ledger & leakage checks
     ├── test_stage3a_writer.py              # PIN/FREE write gate & memory invariance tests
     └── test_*.py                           # Data & slot-bank math unit tests
@@ -120,18 +166,19 @@ cd lorLLM
 pip install -r requirements.txt
 pip install -e . --no-deps
 
-# Run unit tests
-PYTHONPATH=src:. python3 -m unittest tests/test_agent_ledger.py tests/test_stage3a_writer.py
+# Run CPU unit tests (Dual-LoRA v6, Continuous v7, MoE-LoRA v8)
+CUDA_VISIBLE_DEVICES="" PYTHONPATH=src:. python3 -m unittest \
+  tests/test_dual_lora_continual.py tests/test_continuous_v7.py tests/test_moe_lora_v8.py
 
-# Stage 3A training & OOD write-gate hardening (0.6B)
-PYTHONPATH=src:. python3 scripts/train_stage3a.py --config configs/stage3a_full.yaml
-PYTHONPATH=src:. python3 scripts/train_stage3a_harden.py --config configs/stage3a_full.yaml --init-ckpt runs/stage3a_full/best.pt
+# Generate the 22-world 2-axis executable convention benchmark
+PYTHONPATH=src:. python3 scripts/build_dcm_v2_2axis_worlds.py
 
-# Stage 3B v3.1 forensic closure (FoK + 3-family KV-Swap + clean abstention)
-PYTHONPATH=src:. python3 scripts/eval_stage3b_v31_closure.py
+# Continuous v7.1: Meta-train FastWriter4B + run 24/7 ShadowBridge A/B benchmarks (Qwen3-4B)
+PYTHONPATH=src:. python3 scripts/train_eval_continuous_v7.py --model Qwen/Qwen3-4B
 
-# Untrained Qwen/Qwen3-8B headroom evaluation
-PYTHONPATH=src:. python3 scripts/eval_qwen8b_headroom.py
+# MoE-LoRA v8: 8-arm equal-budget Natural + Blind evaluation (reuses trained FastWriter4B)
+PYTHONPATH=src:. python3 scripts/train_eval_moe_lora_v8.py \
+  --model Qwen/Qwen3-4B --load-writer runs/continuous_v7_qwen3_4b/fast_writer_4b_best.pt
 ```
 
 ---
