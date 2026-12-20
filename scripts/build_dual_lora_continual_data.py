@@ -21,7 +21,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
-sys.path.insert(0, "/home/libir/Desktop/lor/src")
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(ROOT / "src"))
 
 from dcm.continual_libs import (
     build_library_blueprint,
@@ -29,7 +31,7 @@ from dcm.continual_libs import (
     instantiate_runtime_module,
 )
 
-OUT_ROOT = Path("/home/libir/Desktop/lor/data/dual_lora_continual")
+OUT_ROOT = ROOT / "data" / "dual_lora_continual"
 
 
 def _sample_valid_pair(op: dict[str, Any], rng: random.Random) -> tuple[float, float]:
