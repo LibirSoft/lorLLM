@@ -219,6 +219,9 @@ def train_shared_backbone(
 
     rng = random.Random(seed)
     optimizer = torch.optim.AdamW(params, lr=lr, weight_decay=0.01)
+    model_dtype = next(model.parameters()).dtype
+    use_scaler = device.type == "cuda" and model_dtype == torch.float16
+    scaler = torch.amp.GradScaler("cuda", enabled=use_scaler)
     pad_id = int(tok.pad_token_id)
 
     losses: list[float] = []
@@ -243,9 +246,16 @@ def train_shared_backbone(
         optimizer.zero_grad(set_to_none=True)
         logits = model(input_ids=ids, attention_mask=mask, use_cache=False).logits
         loss, ce_val, _ = compute_masked_ce_kl_loss(logits, None, lbl, kl_weight=0.0)
-        loss.backward()
-        torch.nn.utils.clip_grad_norm_(params, 1.0)
-        optimizer.step()
+        if use_scaler:
+            scaler.scale(loss).backward()
+            scaler.unscale_(optimizer)
+            torch.nn.utils.clip_grad_norm_(params, 1.0)
+            scaler.step(optimizer)
+            scaler.update()
+        else:
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(params, 1.0)
+            optimizer.step()
         losses.append(ce_val)
 
         if step == 1 or step % 50 == 0 or step == steps:
@@ -324,6 +334,9 @@ def train_world_residual(
 
     rng = random.Random(seed)
     optimizer = torch.optim.AdamW(params, lr=lr, weight_decay=0.01)
+    model_dtype = next(model.parameters()).dtype
+    use_scaler = device.type == "cuda" and model_dtype == torch.float16
+    scaler = torch.amp.GradScaler("cuda", enabled=use_scaler)
     pad_id = int(tok.pad_token_id)
 
     window_size = max(1, math.ceil(n_events / float(bs)))
@@ -358,9 +371,16 @@ def train_world_residual(
         optimizer.zero_grad(set_to_none=True)
         logits = model(input_ids=ids, attention_mask=mask, use_cache=False).logits
         loss, ce_val, _ = compute_masked_ce_kl_loss(logits, None, lbl, kl_weight=0.0)
-        loss.backward()
-        torch.nn.utils.clip_grad_norm_(params, 1.0)
-        optimizer.step()
+        if use_scaler:
+            scaler.scale(loss).backward()
+            scaler.unscale_(optimizer)
+            torch.nn.utils.clip_grad_norm_(params, 1.0)
+            scaler.step(optimizer)
+            scaler.update()
+        else:
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(params, 1.0)
+            optimizer.step()
 
         if max_norm > 0.0:
             clip_all_residual_norms_(wrapped, max_norm=max_norm)
@@ -797,7 +817,12 @@ def main() -> None:
     if tok.pad_token_id is None:
         tok.pad_token = tok.eos_token
 
-    dtype = torch.bfloat16 if device.type == "cuda" else torch.float32
+    dtype = (
+        (torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16)
+        if device.type == "cuda"
+        else torch.float32
+    )
+    print(f"[v9-step0] Using model dtype={dtype}", flush=True)
     model = None
     for extra in (
         {"dtype": dtype, "use_kernels": False, "local_files_only": args.local_files_only},
