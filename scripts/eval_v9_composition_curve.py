@@ -817,12 +817,17 @@ def main() -> None:
     if tok.pad_token_id is None:
         tok.pad_token = tok.eos_token
 
+    has_native_bf16 = (
+        device.type == "cuda"
+        and torch.cuda.is_bf16_supported()
+        and torch.cuda.get_device_capability(0)[0] >= 8
+    )
     dtype = (
-        (torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16)
+        (torch.bfloat16 if has_native_bf16 else torch.float16)
         if device.type == "cuda"
         else torch.float32
     )
-    print(f"[v9-step0] Using model dtype={dtype}", flush=True)
+    print(f"[v9-step0] Using model dtype={dtype} (native_bf16={has_native_bf16})", flush=True)
     model = None
     for extra in (
         {"dtype": dtype, "use_kernels": False, "local_files_only": args.local_files_only},
