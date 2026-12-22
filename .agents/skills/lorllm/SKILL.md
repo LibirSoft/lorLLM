@@ -18,9 +18,10 @@ Bu proje kapsamında (Dynamic Context Matrix / Çift LoRA / parametrik hafıza a
 - **Haksız Kıyaslama Yasağı:** Eğitilmemiş, yarım kurulmuş veya kullanıcının önerdiği mimariyi temsil etmeyen zayıf bir prototipi, o problem için yıllardır optimize edilmiş/hazır verili en güçlü rakibin karşısına koyup aradaki 10 puanlık fark yüzünden fikri çöpe atmak **kesinlikle yasaktır**.
 - Bir fikrin çalışmadığını iddia edebilmek için önce **o fikrin kendi doğru mimarisi ve doğru eğitimi** kurulmuş olmalıdır.
 
-## 2. Her Testten Önce ve Sonra Zorunlu 3 Soru Kapısı
+## 2. Her Testten Önce ve Sonra Zorunlu 3 Soru Kapısı (Bağımsız Opus Denetimi)
 
-Hiçbir yeni deney, kıyaslama veya karar raporu şu 3 soruyu sade, anlaşılır Türkçe ile açıkça yanıtlamadan çalıştırılamaz ve sonuçlandırılamaz:
+- **Öz-denetim (kendi kendini puanlama) YASAKTIR.** Deneyi kuran ve çalıştıran ana ajan, körlük riski yüzünden bu 3 soruyu kendi kendine yanıtlayıp onay veremez.
+- Her deneyin ardından **bağımsız denetçi olarak Claude Opus (`claudeAgent` / `claude-opus-5-6`)** `delegate_task` ile çağrılır; ham kod, ham log ve JSON telemetrisini sıfırdan okuyarak gizli hataları (erken durdurma, ağırlık sıkışması, sızıntı, haksız rakip, kayıp sulanması vb.) tarar ve aşağıdaki 3 soruyu sade Türkçe ile, Ortak Sözlük terimlerini kullanarak doğrudan kullanıcı için yanıtlar:
 
 1. **BU TEST BİZİ BİR YERE GÖTÜRDÜ MÜ / GÖTÜRECEK Mİ?**
    - Bu test mimariyi iyileştirecek somut bir yol gösteriyor mu, yoksa sadece projeyi durdurma/yavaşlatma gerekçesi mi üretiyor?
@@ -28,7 +29,8 @@ Hiçbir yeni deney, kıyaslama veya karar raporu şu 3 soruyu sade, anlaşılır
    - Test edilen gerçek mekanizma nedir? *(Ör. yeni bir konuya sıfırdan adaptasyon, ikinci konuya geçiş, eski konuya geri dönüldüğünde unutmama, bellek konsolidasyonu.)*
 3. **BU TEST ADİL MİYDİ?**
    - Yarışan tüm taraflar aynı veri havuzuna, aynı hazırlık seviyesine ve aynı bilgi şartlarına mı sahip?
-   - Rakip lehine gizli etiket (oracle), önceden doldurulmuş hazır avantaj veya bizim mimarimiz aleyhine eksik eğitim/yanlış görev yapısı var mı?
+   - Eğitim gerçekten tamamlanmış mı, yoksa erken durdurma / dar sınır / eksik eğitim gibi gizli bir körlük mü var?
+   - Rakip lehine gizli etiket (oracle), önceden doldurulmuş hazır avantaj veya bizim mimarimiz aleyhine yanlış görev yapısı var mı?
 
 ## 3. Sabotaj ve Haksız Değerlendirme İhbar Kuralı
 
@@ -70,3 +72,5 @@ Hiçbir yeni deney, kıyaslama veya karar raporu şu 3 soruyu sade, anlaşılır
 | **ShadowBridge** | Hızlı Hafıza’da biriken bilgiyi kesintisiz şekilde ilgili Uzman Matris’e aktaran otomatik geçirici |
 | **RAG** | Bilgiyi ağırlığa yazmak yerine eski örnekleri sorunun içine metin olarak yapıştıran rakip yöntem |
 | **Normal İnce Ayar** | Yazıcı olmadan, örnekleri tekrar tekrar okuyup hatayı düzelterek yapılan klasik eğitim *(eski notlarda SGD diye geçen)* |
+| **Ortak kod kalıbı** | Tüm projelerin paylaştığı temel Python kod yazma bilgisi *(hem bizim sistem hem RAG aynı temel üstünde adil yarışsın diye)* |
+| **Kopyacı barajı** | Ezberlediği tek bir örneği aynen kopyalayanın aldığı taban puan *(gerçek geçme eşiğimiz %50 değil, bu barajdır)* |
