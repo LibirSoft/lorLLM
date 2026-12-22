@@ -50,3 +50,23 @@ Hiçbir yeni deney, kıyaslama veya karar raporu şu 3 soruyu sade, anlaşılır
 
 - Hafıza sistemleri önce **düzgün eğitimle** (doğru amaç fonksiyonu, doğru veri dağılımı, yeterli ve temiz eğitim ortamı — ör. Colab / GPU üzerinde planlı eğitim) ayağa kaldırılır.
 - Gerçekçi değerlendirme: Modelin önce **yeni bir konuya adaptasyonu**, ardından **ikinci yeni konuya geçişi**, ardından **eski konu üzerinde tekrar sınanması** esas alınır.
+
+## 6. Ortak İsimlendirme ve Anlaşılmış Sözlük Kuralı (Kafadan İsim/Kısaltma Yasağı)
+
+- Herhangi bir yeni olguya, yönteme, parçaya veya fikre **kendi kafandan isim, İngilizce jargon veya kısaltma (ör. SGD, ShadowBridge, Backbone, Residual, MMR vb.) takmak YASAKTIR.**
+- Yeni bir kavram/parça ortaya çıktığında:
+  1. Önce onun **tam olarak ne iş yaptığını** gündelik, sade Türkçe ile anlatırsın.
+  2. Birlikte vereceğimiz **ortak bir isim önerir**, kullanıcının onayını (veya kendi seçtiği ismi) alırsın.
+  3. Anlaşılan ismi aşağıdaki **Ortak Sözlük** tablosuna işlersin ve bundan sonraki tüm konuşmalarda, raporlarda ve planlarda **yalnızca o anlaşılan ismi** kullanırsın.
+- Başka bir ajan veya inceleyici (Fable, Astra vb.) teknik bir kısaltma kullanırsa, kullanıcıya aktarırken onu **bizim ortak sözlüğümüzdeki karşılığına** çevirerek aktarırsın.
+
+### Ortak Sözlük (Kullanıcıyla Anlaşılmış İsimler)
+
+| Anlaşılan İsim | Ne İş Yapar? |
+|---|---|
+| **Hızlı Hafıza** | Yeni örnekleri normal eğitim yapmadan, tek hamlede hafızaya yazan parça *(2048 fikrinin yeri)* |
+| **Uzman Matrisler** | Her konunun / projenin bilgisini ayrı ayrı tutan kalıcı hafıza matrisleri |
+| **Router** | Soru geldiğinde hangi Uzman Matris’i veya Hızlı Hafıza’yı devreye alacağını seçen yönlendirici |
+| **ShadowBridge** | Hızlı Hafıza’da biriken bilgiyi kesintisiz şekilde ilgili Uzman Matris’e aktaran otomatik geçirici |
+| **RAG** | Bilgiyi ağırlığa yazmak yerine eski örnekleri sorunun içine metin olarak yapıştıran rakip yöntem |
+| **Normal İnce Ayar** | Yazıcı olmadan, örnekleri tekrar tekrar okuyup hatayı düzelterek yapılan klasik eğitim *(eski notlarda SGD diye geçen)* |

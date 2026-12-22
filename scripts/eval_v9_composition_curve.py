@@ -56,7 +56,14 @@ from src.dcm.backbone_residual_v9 import (
     set_train_stage,
 )
 from src.dcm.dual_lora import compute_masked_ce_kl_loss
-from src.dcm.v2_conventions import ALL_RULES, LAYER_RULES, SERVICE_RULES
+from src.dcm.v2_conventions import (
+    ALL_RULES,
+    LAYER_RULES,
+    SERVICE_RULES,
+    check_conventions_ast,
+    effective_rules_2axis,
+    extract_python_code,
+)
 
 SYSTEM_PROMPT = (
     "You are an expert Python engineer. Output ONLY a single valid, complete Python module "
@@ -415,6 +422,58 @@ def train_world_residual(
 # =============================================================================
 # Evaluation & Aggregation Helpers
 # =============================================================================
+def evaluate_seen_train_prs(
+    model: Any,
+    tok: Any,
+    world: dict[str, Any],
+    events_n: Sequence[dict[str, Any]],
+    device: torch.device,
+    max_seen: int = 8,
+    eval_batch_size: int = 8,
+    max_new_tokens: int = 512,
+    max_input_tokens: int = 4096,
+) -> dict[str, Any]:
+    """Sanity-check how well the adapted expert learned the SEEN training PRs themselves."""
+    subset = list(events_n[: max(0, int(max_seen))])
+    if not subset or "rules" not in world:
+        return {}
+    chat_prompts = [format_chat_prompt(tok, pr["task_prompt"]) for pr in subset]
+    raw_outputs, _ = batched_greedy_generate(
+        model=model,
+        tok=tok,
+        chat_prompts=chat_prompts,
+        device=device,
+        batch_size=eval_batch_size,
+        max_new_tokens=max_new_tokens,
+        max_input_tokens=max_input_tokens,
+    )
+    tot_p, tot_n, svc_p, svc_n, lay_p, lay_n, all16_ok, parse_ok = 0, 0, 0, 0, 0, 0, 0, 0
+    for pr, raw in zip(subset, raw_outputs):
+        eff = effective_rules_2axis(world["rules"], pr["service"], pr["layer"])
+        code = extract_python_code(raw)
+        ast_res = check_conventions_ast(code, pr["func_name"], eff)
+        rpass = ast_res["rule_pass"]
+        tot_p += int(ast_res["n_passed"])
+        tot_n += int(ast_res["n_total"])
+        svc_p += sum(1 for r in SERVICE_RULES if rpass.get(r, False))
+        svc_n += len(SERVICE_RULES)
+        lay_p += sum(1 for r in LAYER_RULES if rpass.get(r, False))
+        lay_n += len(LAYER_RULES)
+        if ast_res["all_passed"]:
+            all16_ok += 1
+        if ast_res["parse_ok"]:
+            parse_ok += 1
+    n = len(subset)
+    return {
+        "n_seen": n,
+        "seen_rule_pct": round(100.0 * tot_p / max(1, tot_n), 2),
+        "seen_service_rule_pct": round(100.0 * svc_p / max(1, svc_n), 2),
+        "seen_layer_rule_pct": round(100.0 * lay_p / max(1, lay_n), 2),
+        "seen_all16_pct": round(100.0 * all16_ok / max(1, n), 2),
+        "seen_parse_pct": round(100.0 * parse_ok / max(1, n), 2),
+    }
+
+
 def evaluate_single_world(
     model: Any,
     tok: Any,
@@ -738,6 +797,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
     # Evaluation & arms
     ap.add_argument("--eval-batch-size", type=int, default=8)
+    ap.add_argument("--eval-seen-train", type=int, default=0, help="If >0, also score this many SEEN training PRs per world.")
+    ap.add_argument("--skip-backbone-only", action="store_true", help="Skip evaluating backbone_only arm.")
     ap.add_argument("--max-new-tokens", type=int, default=512)
     ap.add_argument("--max-seq-len", type=int, default=1024)
     ap.add_argument("--max-input-tokens", type=int, default=4096)
@@ -913,7 +974,7 @@ def main() -> None:
             shuffled_histories[w["world_id"]] = hist
 
         # Arm 1: backbone_only (evaluated once per seed; independent of N)
-        if "backbone_only" not in seed_rec:
+        if (not args.skip_backbone_only) and ("backbone_only" not in seed_rec):
             print(f"\n[seed={seed}] Evaluating arm=backbone_only (0 test-world adaptation)...", flush=True)
             set_eval_mode(wrapped, "backbone")
             per_w = [
@@ -1002,12 +1063,28 @@ def main() -> None:
                         max_input_tokens=args.max_input_tokens,
                         train_telemetry=tele,
                     )
+                    seen_str = ""
+                    if args.eval_seen_train > 0:
+                        seen_res = evaluate_seen_train_prs(
+                            model=model,
+                            tok=tok,
+                            world=w,
+                            events_n=evs,
+                            device=device,
+                            max_seen=args.eval_seen_train,
+                            eval_batch_size=args.eval_batch_size,
+                            max_new_tokens=args.max_new_tokens,
+                            max_input_tokens=args.max_input_tokens,
+                        )
+                        w_res["seen_train_eval"] = seen_res
+                        if seen_res:
+                            seen_str = f" | SEEN={seen_res['seen_rule_pct']:5.2f}% (ALL16={seen_res['seen_all16_pct']:5.2f}%)"
                     per_w_bpr.append(w_res)
                     print(
                         f"    [{wid}] b+res: rule={w_res['mean_rule_pct']:5.2f}% "
                         f"(svc={w_res['mean_service_rule_pct']:5.2f}%, lay={w_res['mean_layer_rule_pct']:5.2f}%) | "
-                        f"ALL16={w_res['mean_all16_pct']:5.2f}% | func={w_res['mean_func_pct']:5.2f}% | "
-                        f"loss={tele['final_train_loss']:.4f} steps={tele['steps_run']} fro={tele['residual_delta_fro_norm']:.3f} ({tele['wall_sec']}s)",
+                        f"ALL16={w_res['mean_all16_pct']:5.2f}% | func={w_res['mean_func_pct']:5.2f}%{seen_str} | "
+                        f"loss={tele['first_train_loss']:.4f}->{tele['final_train_loss']:.4f} steps={tele['steps_run']} fro={tele['residual_delta_fro_norm']:.3f} ({tele['wall_sec']}s)",
                         flush=True,
                     )
                 arms_rec["backbone_plus_residual"] = aggregate_worlds(per_w_bpr)
